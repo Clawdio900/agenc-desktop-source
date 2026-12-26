@@ -64,7 +64,7 @@ export function ReviewWindowField({ label, seconds, busy, onSeconds, entry }: {
   const shown = current === seconds ? text : inUnit(seconds, unit);
   return <span className="market-field market-field-row">
     <label htmlFor="market-review-window" style={{ whiteSpace: "nowrap" }}>{label}</label>
-    <input id="market-review-window" className="market-input" style={{ maxWidth: "7em" }} type="number" min="0" step="any" value={shown} disabled={busy}
+    <input id="market-review-window" aria-label={`${label}, in ${unit === "3600" ? "hours" : "days"}`} className="market-input" style={{ maxWidth: "7em" }} type="number" min="0" step="any" value={shown} disabled={busy}
       onChange={event => { setText(event.target.value); onSeconds(toSeconds(event.target.value, unit), event.target.value, unit); }} />
     <span style={{ minWidth: "6.5em" }}><MarketSelect ariaLabel="Unit" value={unit} disabled={busy} onChange={next => { setUnit(next); onSeconds(toSeconds(shown, next), shown, next); setText(shown); }} options={Number(shown) === 1 ? REVIEW_UNITS_ONE : REVIEW_UNITS} /></span>
   </span>;

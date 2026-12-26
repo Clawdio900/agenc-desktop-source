@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { MarketBackupInfo } from "../../../../shared/market.js";
 import { dayText } from "../../market.js";
-import { Sheet } from "./parts.js";
+import { Sheet, focusOnLoss, useFocusBack } from "./parts.js";
 
 function shortAddress(address: string): string {
   return address.length > 12 ? `${address.slice(0, 4)}…${address.slice(-4)}` : address;
@@ -16,7 +16,8 @@ function backupLine(info: MarketBackupInfo): string {
  * Bring back a balance and its agents from a backup file: on Home over what is here, and while the key to the money
  * does not open (LockedMoney.tsx), when it is a way back in.
  */
-export function RestoreBackup({ holdsMoney, onNotice, refresh, onClose }: {
+export function RestoreBackup({ id, holdsMoney, onNotice, refresh, onClose }: {
+  readonly id?: string;
   /** What is here now may hold money, and it can still be backed up. */
   readonly holdsMoney: boolean;
   /** Says something above the whole screen: a restore restarts Market, and this sheet with it. */
@@ -33,6 +34,9 @@ export function RestoreBackup({ holdsMoney, onNotice, refresh, onClose }: {
   }, []);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const choose = useRef<HTMLButtonElement>(null);
+  const passwordInput = useRef<HTMLInputElement>(null);
+  const keep = useFocusBack(busy, passwordInput);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<{ readonly handle: string; readonly info: MarketBackupInfo } | null>(null);
   const pick = (): void => {
@@ -74,13 +78,13 @@ export function RestoreBackup({ holdsMoney, onNotice, refresh, onClose }: {
       });
   };
   return (
-    <Sheet title="Restore from a backup" onClose={onClose}>
+    <Sheet id={id} title="Restore from a backup" onClose={onClose}>
       {picked === null ? (
         <>
           <p>Bring back a balance and its agents from a backup file you saved earlier, on this or another computer.</p>
           {error && <p className="market-error" role="alert">{error}</p>}
           <div className="market-actions">
-            <button type="button" className="market-button market-button-primary" disabled={busy} onClick={pick}>
+            <button type="button" className="market-button market-button-primary" disabled={busy} ref={choose} onClick={event => { keep(event); pick(); }}>
               {busy ? "Opening…" : "Choose the backup file"}
             </button>
             <button type="button" className="market-button" disabled={busy} onClick={onClose}>Cancel</button>
@@ -96,17 +100,17 @@ export function RestoreBackup({ holdsMoney, onNotice, refresh, onClose }: {
           </p>
           <label className="market-field">
             <span>The backup's password</span>
-            <input type="password" autoComplete="off" autoFocus value={password} disabled={busy} onChange={(event) => setPassword(event.target.value)}
+            <input type="password" autoComplete="off" ref={passwordInput} value={password} disabled={busy} onChange={(event) => setPassword(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && password.length > 0 && !busy) restore();
+                if (event.key === "Enter" && password.length > 0 && !busy) { keep(event); restore(); }
               }} />
           </label>
           {error && <p className="market-error" role="alert">{error}</p>}
           <div className="market-actions">
-            <button type="button" className="market-button market-button-danger" disabled={busy || password.length === 0} onClick={restore}>
+            <button type="button" className="market-button market-button-danger" disabled={busy || password.length === 0} onClick={event => { keep(event); restore(); }}>
               {busy ? "Restoring…" : "Replace what is here"}
             </button>
-            <button type="button" className="market-button" disabled={busy} onClick={() => { setPicked(null); setPassword(""); setError(null); }}>
+            <button type="button" className="market-button" disabled={busy} ref={focusOnLoss(choose)} onClick={() => { setPicked(null); setPassword(""); setError(null); }}>
               Choose another file
             </button>
           </div>

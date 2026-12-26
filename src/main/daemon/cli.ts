@@ -17,6 +17,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { app } from "electron";
+import { waitForAppSignature } from "../macAppSignature.js";
 
 import { parseKimiChatModelListing } from "../../shared/kimiProvider.js";
 import { commandLaunch, mergeSearchPath, resolveWindowsExecutable } from "../../shared/commandLaunch.js";
@@ -87,7 +88,8 @@ function withCoreWhisperEngine(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 function privateCoreRuntime(): PrivateCoreLaunchContract | undefined {
   if (app.isPackaged !== true) return undefined;
-  if (!packagedCoreRuntimeResolved) {
+  // Recheck the file identities even if PATH was already requested by another tool.
+  if (!packagedCoreRuntimeResolved || process.platform === "darwin" || process.platform === "linux") {
     packagedCoreRuntime = resolvePrivateCoreRuntime();
     packagedCoreRuntimeResolved = true;
   }
@@ -97,7 +99,7 @@ function privateCoreRuntime(): PrivateCoreLaunchContract | undefined {
   return packagedCoreRuntime;
 }
 
-/** The packaged Core runtime, resolved and checked once: the one Core itself runs on. Null in development. */
+/** The packaged runtime Core itself runs on. Null in development. */
 export function packagedCore(): PrivateCoreLaunchContract | null {
   return privateCoreRuntime() ?? null;
 }
@@ -417,6 +419,7 @@ export async function runAgencCli(
     readonly startsDaemon?: boolean;
   } = {},
 ): Promise<string> {
+  if (waitForAppSignature) await waitForAppSignature();
   const spawnEnv = options.includeProviderKeys === true
     ? agencSpawnEnv()
     : managementSpawnEnv();
@@ -673,6 +676,7 @@ export async function requireGrokJsonAuthCommand(
   if (bridge.grokJsonAuthCommands === null) {
     bridge.grokJsonAuthCommands = (async () => {
       try {
+        if (waitForAppSignature) await waitForAppSignature();
         const spawnEnv = authCommandSpawnEnv();
         const output = await runCommand(
           resolveAgencCommand(spawnEnv),
@@ -709,6 +713,7 @@ export async function requireGrokJsonAuthCommand(
  */
 export async function grokOauthStatus(): Promise<boolean> {
   try {
+    if (waitForAppSignature) await waitForAppSignature();
     const spawnEnv = agencSpawnEnv();
     delete spawnEnv.XAI_API_KEY;
     delete spawnEnv.GROK_API_KEY;
@@ -836,6 +841,7 @@ export async function openaiAuthStatus(
   bridge: CliBridgeFields,
 ): Promise<OpenAiAuthStatus> {
   return bridge.openaiAuthStatusFlight.run(async () => {
+    if (waitForAppSignature) await waitForAppSignature();
     const spawnEnv = openAiCoreSpawnEnv();
     try {
       const output = await runCommand(
@@ -869,6 +875,7 @@ export async function openaiModels(
   bridge: CliBridgeFields,
 ): Promise<OpenAiModels> {
   return bridge.openaiModelsFlight.run(async () => {
+    if (waitForAppSignature) await waitForAppSignature();
     const spawnEnv = openAiCoreSpawnEnv();
     try {
       const output = await runCommand(
@@ -905,6 +912,7 @@ export async function runJsonAuthCommand(
   timeoutMs: number,
   onJsonLine?: (entry: Record<string, unknown>) => void,
 ): Promise<string> {
+  if (waitForAppSignature) await waitForAppSignature();
   const spawnEnv = authCommandSpawnEnv();
   const agencBin = resolveAgencCommand(spawnEnv);
   const launch = commandLaunch(agencBin, args, spawnEnv);
@@ -1016,6 +1024,7 @@ export async function githubStatus(): Promise<{
   readonly detail?: string;
 }> {
   try {
+    if (waitForAppSignature) await waitForAppSignature();
     const output = await runCommand(
       "gh",
       ["auth", "status", "--hostname", "github.com", "--active", "--json", "hosts"],
@@ -1034,6 +1043,7 @@ export async function githubStatus(): Promise<{
 /** Sign in to GitHub with a personal access token via `gh auth login`. */
 export async function githubLogin(token: string): Promise<void> {
   if (token.trim().length === 0) throw new Error("The token is empty");
+  if (waitForAppSignature) await waitForAppSignature();
   const spawnEnv = managementSpawnEnv();
   await runCommand(
     "gh",

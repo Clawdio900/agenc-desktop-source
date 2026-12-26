@@ -95,14 +95,18 @@ export function ModelPickerDialog({
   const [provClosing, setProvClosing] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  /** Until the exit animation is over. Whoever takes the list away before that ends it. */
+  const leaving = useRef<number | null>(null);
+
   useEffect(() => {
     inputRef.current?.focus();
+    return () => { if (leaving.current !== null) window.clearTimeout(leaving.current); };
   }, []);
 
   const close = (): void => {
     // Exit faster than enter: the system responding, not deciding.
     setClosing(true);
-    window.setTimeout(onClose, 130);
+    leaving.current ??= window.setTimeout(onClose, 130);
   };
 
   const canSwitchProvider =

@@ -10,20 +10,21 @@ import type { OutsideSessionRoute } from "../src/main/ipc.js";
 import type { CancelTurnRequest, PromptRequest } from "../src/shared/types.js";
 
 // The first message of a chat in a new worktree reaches no agent before the worktree is set up.
-const mocks = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(), data: "" }));
+const mocks = vi.hoisted(() => ({ env: vi.fn(() => process.env), handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(), data: "" }));
 vi.mock("electron", () => ({
   app: { getPath: () => mocks.data, getVersion: () => "test", isPackaged: false },
   BrowserWindow: { getAllWindows: () => [] }, Menu: {}, clipboard: {}, dialog: {}, nativeTheme: {}, shell: {}, webFrame: {}, webUtils: {},
   ipcMain: { handle: (name: string, handler: (event: unknown, ...args: unknown[]) => unknown) => mocks.handlers.set(name, handler) },
   ipcRenderer: { invoke: vi.fn() }, contextBridge: { exposeInMainWorld: () => {} },
 }));
-vi.mock("../src/main/daemon.js", () => ({ DaemonBridge: class {}, spawnPathEnv: () => process.env }));
+vi.mock("../src/main/daemon.js", () => ({ DaemonBridge: class {}, spawnPathEnv: mocks.env }));
 vi.mock("../src/main/keystore.js", () => ({ getProviderKey: vi.fn(), decryptProviderKeys: vi.fn(), listProviderKeys: () => [], setProviderKey: vi.fn(), deleteProviderKey: vi.fn() }));
 // The trusted window's other services are not on this path.
 vi.mock("../src/main/connectionsIpc.js", () => ({ registerConnectionsIpc: () => {} }));
 vi.mock("../src/main/whisperIpc.js", () => ({ registerWhisperIpc: () => {} }));
 import { registerIpc } from "../src/main/ipc.js";
-import { createChildRunner } from "../src/main/delegation/delegationBoot.js";
+import { setDelegationHost } from "../src/main/delegation/eventTap.js";
+import { createChildRunner, createDelegationHost } from "../src/main/delegation/delegationBoot.js";
 
 const VARIABLES = ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_NOSYSTEM", "AGENC_DESKTOP_TIMELINE"];
 let root: string;
@@ -80,6 +81,7 @@ beforeEach(async () => {
   outside = { owns: id => id === "own", ownsPending: () => false, sessions: () => [], prompt: async (request: PromptRequest) => take(request), cancel: stop, onSessionsChanged: () => {},
     cwdOf: id => sessions.find(session => session.sessionId === id)?.cwd ?? null, busy: () => false } as unknown as OutsideSessionRoute;
   mocks.handlers.clear();
+  mocks.env.mockClear();
   registerIpc(bridge, {} as BrowserPane, undefined, () => true, outside, undefined, () => new Promise(resolve => { answer = resolve; }));
   await invoke("agenc:gitPanelSetSetup", dir, "setup.sh");
 });
@@ -89,6 +91,21 @@ afterEach(() => {
     else process.env[name] = value;
   }
   rmSync(root, { recursive: true, force: true });
+});
+
+it("registers Git, checkpoints and delegation without resolving Core before the window opens", async () => {
+  const cli = await import("../src/main/daemon/cli.js");
+  const env = vi.spyOn(cli, "spawnPathEnv").mockImplementation(mocks.env);
+  mocks.env.mockClear();
+  registerIpc(bridge, {} as BrowserPane, undefined, () => true, outside);
+  const host = createDelegationHost({ bridge, outside: null, marketHost: {} as never, userDataPath: mocks.data, isTrustedSender: () => true });
+  try {
+    expect(mocks.env).not.toHaveBeenCalled();
+  } finally {
+    host.dispose();
+    setDelegationHost(null);
+    env.mockRestore();
+  }
 });
 
 describe("a chat's first message in a new worktree", () => {

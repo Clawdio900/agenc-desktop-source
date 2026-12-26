@@ -1,3 +1,5 @@
+import type { PreparedPost } from "./postList.js";
+
 /** Public text only. In particular, never persist the wallet parameters or file picker state. */
 export interface PublicFields {
   request: string;
@@ -30,6 +32,7 @@ export interface PurchaseCheck {
   jobId?: string;
   slot: string;
   draft?: SavedForm;
+  postIndex?: number;
 }
 
 export interface PurchaseBook {
@@ -40,6 +43,34 @@ export interface PurchaseBook {
   changes?: Record<string, { jobId: string; text: string; at: number; revision?: string }>;
   /** Separate from the editable forms. An empty slot denotes a pre-drafts purchase. */
   pending: { id: string; slot: string; refusal?: string; retry?: { jobId: string; revision: string } } | null;
+}
+
+// 0.1.45 knows a single pending post. Store the others as read-only
+// purchases, outside its editable rows, in the same commit as the first.
+function forStorage(book: PurchaseBook): PurchaseBook {
+  const posts = book.posts, more = posts?.pending?.more;
+  if (!posts || !more?.length) return book;
+  const checks = [...book.checks ?? []];
+  for (const { id, jobId, revision } of more) {
+    const postIndex = posts.rows.findIndex(row => row.revision === revision);
+    const draft = posts.rows[postIndex];
+    checks.push({ id, jobId, slot: "post", at: draft?.at, draft, postIndex });
+  }
+  const rows = posts.rows.filter(row => !more.some(item => item.revision === row.revision));
+  return { ...book, posts: { ...posts, rows }, checks };
+}
+
+// Only reunite rows while the group is still pending. If an older app
+// already checked the first purchase, the others remain read-only checks.
+function restoreGroup(book: PurchaseBook) {
+  const posts = book.posts, more = posts?.pending?.more;
+  if (!posts || !more || !book.checks) return;
+  for (const { id, jobId, revision } of more) {
+    const index = book.checks.findIndex(item => item.postIndex !== undefined && item.id === id && item.jobId === jobId);
+    if (index < 0) continue;
+    const { draft, postIndex } = book.checks.splice(index, 1)[0]!;
+    if (draft?.revision === revision) posts.rows.splice(postIndex!, 0, draft as PreparedPost);
+  }
 }
 
 let opening: Promise<IDBDatabase> | undefined;
@@ -96,10 +127,12 @@ export async function editBook(scope: string, change: (book: PurchaseBook) => vo
         }
         const held = book.posts?.pending;
         if (book.posts !== undefined && (!Array.isArray(book.posts?.rows) ||
-            held !== undefined && [held?.id, held?.jobId, held?.revision].some(key => typeof key !== "string" || !key))) {
+            held !== undefined && ((held?.more !== undefined && (!Array.isArray(held.more) || held.more.length > 2)) ||
+              [held, ...held?.more ?? []].some(item => [item?.id, item?.jobId, item?.revision].some(key => typeof key !== "string" || !key))))) {
           throw new Error("Market could not read the previous post.");
         }
         const before = JSON.stringify(book);
+        restoreGroup(book);
         for (const [key, note] of Object.entries(book.changes ?? {})) {
           if (!note || typeof note.text !== "string" || note.text.length > 2000 ||
               !Number.isFinite(note.at) || Date.now() - note.at >= 30 * 86_400_000)
@@ -107,7 +140,8 @@ export async function editBook(scope: string, change: (book: PurchaseBook) => vo
         }
         change(book);
         // Reading a pending ID must still work when storage is full.
-        if (JSON.stringify(book) !== before) store.put(book, scope);
+        const saved = forStorage(book);
+        if (JSON.stringify(saved) !== before) store.put(saved, scope);
       } catch (error) {
         tx.abort();
         reject(error);

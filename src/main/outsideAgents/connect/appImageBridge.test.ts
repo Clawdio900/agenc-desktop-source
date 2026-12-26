@@ -16,7 +16,7 @@ import { expect, it } from "vitest";
 import type { BridgeCommand } from "../harnesses.js";
 import { appImageBridge } from "./appImageBridge.js";
 
-it("keeps one verified client runtime across AppImage mounts and refuses changed installed bytes", () => {
+it("keeps one verified client runtime across AppImage mounts and refuses changed installed bytes", async () => {
   const root = mkdtempSync(join(tmpdir(), "appimage-client-"));
   const data = join(root, "owner");
   const provision = (mount: string) => {
@@ -36,18 +36,21 @@ it("keeps one verified client runtime across AppImage mounts and refuses changed
     );
   };
   try {
-    const first = provision(join(root, "mount-1"));
+    let turns = 0;
+    setImmediate(() => { turns++; });
+    const first = await provision(join(root, "mount-1"));
+    expect(turns).toBe(1);
     rmSync(join(root, "mount-1"), { recursive: true });
     expect(readFileSync(first.command, "utf8")).toBe("node");
-    expect(provision(join(root, "mount-2"))).toEqual(first);
+    expect(await provision(join(root, "mount-2"))).toEqual(first);
     writeFileSync(first.args[0]!, "changed");
-    expect(() => provision(join(root, "mount-3"))).toThrow("changed");
+    await expect(provision(join(root, "mount-3"))).rejects.toThrow("changed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-it("takes the libraries Core ships beside its Node along, and tells the client where they are", () => {
+it("takes the libraries Core ships beside its Node along, and tells the client where they are", async () => {
   const root = mkdtempSync(join(tmpdir(), "appimage-client-"));
   const mount = join(root, "mount");
   mkdirSync(join(mount, "lib"), { recursive: true });
@@ -55,18 +58,18 @@ it("takes the libraries Core ships beside its Node along, and tells the client w
   writeFileSync(join(mount, "lib", "libatomic.so.1"), "library");
   const provision = (libraries?: string) => appImageBridge(join(root, "owner"), join(mount, "node"), join(mount, "market-bridge.mjs"), libraries);
   try {
-    const bare = provision();
+    const bare = await provision();
     expect(bare.env).toEqual({});
-    const entry = provision(join(mount, "lib"));
+    const entry = await provision(join(mount, "lib"));
     const folder = join(entry.command, "..", "lib");
     expect(entry.env).toEqual({ LD_LIBRARY_PATH: folder });
     expect(readdirSync(folder)).toEqual(["libatomic.so.1"]);
     // A copy without them is another copy: it stays for a client set up with it.
     expect(entry.command).not.toBe(bare.command);
     expect(readFileSync(bare.command, "utf8")).toBe("node");
-    expect(provision(join(mount, "lib"))).toEqual(entry);
+    expect(await provision(join(mount, "lib"))).toEqual(entry);
     writeFileSync(join(folder, "libatomic.so.1"), "changed");
-    expect(() => provision(join(mount, "lib"))).toThrow("changed");
+    await expect(provision(join(mount, "lib"))).rejects.toThrow("changed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -90,7 +93,7 @@ it.skipIf(library === undefined)("starts after the AppImage has ended on a compu
   const start = (entry: BridgeCommand) => spawn(entry.command, [...entry.args, "--agent", "codex", "--desktop-data", join(root, "owner")],
     { env: { HOME: root, PATH: "/usr/bin:/bin", ...entry.env }, cwd: root });
   try {
-    const entry = appImageBridge(join(root, "owner"), join(mount, "node"), join(mount, "market-bridge.mjs"), join(mount, "lib"));
+    const entry = await appImageBridge(join(root, "owner"), join(mount, "node"), join(mount, "market-bridge.mjs"), join(mount, "lib"));
     rmSync(mount, { recursive: true });
     // Without the path of the entry this is that computer.
     const without = start({ ...entry, env: {} });

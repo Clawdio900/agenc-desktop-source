@@ -1,8 +1,8 @@
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import type { AgentView, ApprovalView, JobView, ServiceView } from "../../../../vendor/agenc-wallet/types.js";
 import { selectedListingTerms, type ListingAgreement } from "../../../../vendor/agenc-wallet/listing-exchange.js";
 import { useNow } from "../../market.js";
-import { JobQuoteDetails } from "./parts.js";
+import { JobQuoteDetails, focusOnLoss } from "./parts.js";
 import { usePanelQuote, type QuotePress } from "./panelQuote.js";
 import { useKeptFields, type FormSlot } from "./purchaseJournal.js";
 import { hireLimit } from "./hirePriceLimit.js";
@@ -41,6 +41,7 @@ export function InquiryCheckout({ agreement, service, inquiries, buyer, maxPrice
     request, agentId: buyer.id, criteria: saved?.criteria ?? "", date: saved?.date ?? "",
     reviewUnit: saved?.reviewUnit ?? "86400", reviewText: saved?.reviewText ?? "1",
   });
+  const heading = useRef<HTMLParagraphElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // Never below the listing's exact price: a shown price is rounded (0.1.19 D3).
@@ -57,7 +58,7 @@ export function InquiryCheckout({ agreement, service, inquiries, buyer, maxPrice
   const expired = quote !== undefined && quote.expiresAt <= now;
   return <div className="market-hire-form">
     {inquiries && <div className="market-service-details">{inquiries}</div>}
-    <p>Buying as {buyer.name}</p>
+    <p ref={heading} tabIndex={-1}>Buying as {buyer.name}</p>
     <ul>{terms.map((term,i) => <li key={i}>{term}</li>)}</ul>
     <label>Public hire brief <textarea disabled={busy} value={request} maxLength={2000} onChange={e => setRequest(e.target.value)} /></label>
     {inquiry && bound && <dl>
@@ -68,11 +69,11 @@ export function InquiryCheckout({ agreement, service, inquiries, buyer, maxPrice
       <dt>Agreement</dt><dd>{inquiry.agreementHash}</dd>
     </dl>}
     {quote && <JobQuoteDetails approval={quote} />}
-    {draft.change && <p className="market-muted" data-market-exact-amount="" role="status">{draft.change}</p>}
+    <p className={draft.change ? "market-muted" : "market-sr"} data-market-exact-amount="" role="status">{draft.change}</p>
     {quote && !bound && <p role="alert">Market could not confirm the selected terms.</p>}
-    {expired && <p role="alert">The quote expired. <button onClick={draft.refresh}>Refresh quote</button></p>}
-    {(draft.error || error) && <p role="alert">{draft.error || error} <button onClick={draft.refresh}>Refresh quote</button></p>}
-    <button type="button" key={quote?.id} disabled={!quote || !bound || expired || busy || paused || shown === false} onClick={async () => {
+    {expired && <p role="alert">The quote expired. <button ref={focusOnLoss(heading)} onClick={draft.refresh}>Refresh quote</button></p>}
+    {(draft.error || error) && <p role="alert">{draft.error || error} <button ref={focusOnLoss(heading)} onClick={draft.refresh}>Refresh quote</button></p>}
+    <button ref={focusOnLoss(heading)} type="button" key={quote?.id} disabled={!quote || !bound || expired || busy || paused || shown === false} onClick={async () => {
       const press = draft.press();
       if (!press || !bound) return;
       setBusy(true); setError("");

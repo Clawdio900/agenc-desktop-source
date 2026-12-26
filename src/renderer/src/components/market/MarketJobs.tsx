@@ -1,3 +1,4 @@
+import { forgetSubmission, SENT, submission, useSubmissions } from "../../marketSubmissions.js";
 import { shownWords } from "../../../../shared/strangersWords.js";
 import { AcceptTurnDown } from "./AcceptTurnDown.js";
 import { jobTitle } from "../../../../shared/jobTitle.js";
@@ -40,14 +41,14 @@ import { PublicNoteConsent } from "./PublicNoteConsent.js";
 import { workingJobText } from "./roomResultWords.js";
 import { Dollars, dollarsOnly } from "./DollarsFirst.js";
 import { ExactAmount } from "./SellerQuote.js";
-import { besideTryAgain, MarketError, marketCall, marketDollars, readWholeDelivery, shownDelivery, verifyReplacement, timeAgo, useNow, useWholeJob, whenMarketShown, type MarketData, type WholeJobState } from "../../market.js";
+import { besideTryAgain, MarketError, marketCall, marketDollars, PANEL_READ_MS, readWholeDelivery, shownDelivery, verifyReplacement, timeAgo, useNow, useWholeJob, whenMarketShown, type MarketData, type WholeJobState } from "../../market.js";
 import { MarketTicker } from "./MarketTicker.js";
 import { amountKey, useCurrentQuote, useQuoteChanges } from "./quoteChanges.js";
 import { reviewPayers, reviewShortfall, reviewTotal, useFundingScope, type ReviewPayer } from "./reviewMoney.js";
 import { sellerTurnDownView } from "./sellerTurnDown.js";
 import { decisionOffered, decisionTermsWords, unsentDecision } from "./unsentDecision.js";
 import { ReviewNeedsMoney } from "./ReviewNeedsMoney.js";
-import { ActionError, CardReadyNote, Stars, add, openWebAddress, paymentLabel, useAction, useCardGuard } from "./parts.js";
+import { ActionError, CardReadyNote, Stars, add, openWebAddress, paymentLabel, useAction, useCardGuard, useFocusBack, focusOnLoss, MarketStatus } from "./parts.js";
 import { askedChecks } from "./askedChecks.js";
 import { DeliveryAddresses, DeliveryText } from "./DeliveryText.js";
 import { approveAndPayLabel, limitWords } from "./plainWords.js";
@@ -86,6 +87,7 @@ function DeliveryFileRow({ jobId, file }: { readonly jobId: string; readonly fil
   );
   const [saved, setSaved] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const keep = useFocusBack(saving);
 
   useEffect(() => {
     if (!picture) return;
@@ -113,6 +115,9 @@ function DeliveryFileRow({ jobId, file }: { readonly jobId: string; readonly fil
       setSaving(false);
       if (result.ok) setSaved(`Saved to ${result.path}`);
       else if (!result.cancelled) setSaved(result.message);
+    }, () => {
+      setSaving(false);
+      setSaved("The file could not be saved.");
     });
   };
 
@@ -124,9 +129,9 @@ function DeliveryFileRow({ jobId, file }: { readonly jobId: string; readonly fil
       <div className="market-file-line">
         <span className="market-file-name">{file.name}</span>
         <span className="market-muted">{fileSize(file.bytes)}</span>
-        <button type="button" className="market-button" disabled={saving} onClick={save}>Save</button>
+        <button type="button" className="market-button" aria-label={`Save ${file.name}`} disabled={saving} onClick={event => { keep(event); save(); }}>Save</button>
       </div>
-      {saved !== null && <small className="market-muted">{saved}</small>}
+      <small className={saved ? "market-muted" : "market-sr"} role="status">{saved}</small>
     </li>
   );
 }
@@ -421,7 +426,8 @@ function CancelFigures({ job, refund, agentName, words }: {
 }
 
 /** Only funded jobs need this question. Declining a draft and reviewing a delivery have their own actions. */
-function CancelJob({ job, refundQuote, agentName, disabled, onConfirm }: {
+function CancelJob({ heading, job, refundQuote, agentName, disabled, onConfirm }: {
+  readonly heading: React.RefObject<HTMLElement | null>;
   readonly job: JobView;
   readonly refundQuote: string;
   readonly agentName: string | null;
@@ -458,7 +464,7 @@ function CancelJob({ job, refundQuote, agentName, disabled, onConfirm }: {
         <div className="dialog-actions">
           {/* showModal() gives the focus to what has this attribute, else to the first thing in the dialog (Details). React's autoFocus sets none. */}
           <button type="button" className="btn-secondary" autoFocus ref={(node) => { node?.setAttribute("autofocus", ""); }} onClick={keep}>Keep job</button>
-          <button type="button" className="btn-danger" onClick={confirm}>Cancel job</button>
+          <button type="button" className="btn-danger" ref={focusOnLoss(heading)} onClick={confirm}>Cancel job</button>
         </div>
       </div>
     </ChatDialog>}
@@ -532,11 +538,12 @@ export function TurnDownWarning({ job }: { readonly job: JobView }) {
  * question opens and reads them (0.1.22 K: the button stayed disabled while
  * they could not be read, so a dispute that was not sent could not go again).
  */
-export function DisputeOffer({ job, agentName, now, confirming, busy, canAsk = true, canConfirm = true, onAsk, onConfirm, onCancel }: {
+export function DisputeOffer({ heading, job, agentName, now, confirming, busy, canAsk = true, canConfirm = true, onAsk, onConfirm, onCancel }: {
   readonly job: JobView;
   readonly agentName: string | null;
   readonly now: number;
   readonly confirming: boolean;
+  readonly heading?: { readonly current: HTMLElement | null };
   readonly canAsk?: boolean;
   readonly canConfirm?: boolean;
   readonly busy: boolean;
@@ -564,10 +571,10 @@ export function DisputeOffer({ job, agentName, now, confirming, busy, canAsk = t
         <span>{disputeWarning(job, agentName).join(" ")}</span>
       </div>
       <div className="market-actions">
-        <button type="button" className="market-button market-button-danger" disabled={busy || !canConfirm} onClick={onConfirm}>
+        <button type="button" className="market-button market-button-danger" ref={heading && focusOnLoss(heading)} disabled={busy || !canConfirm} onClick={onConfirm}>
           Yes, dispute it
         </button>
-        <button type="button" className="market-button" disabled={busy} onClick={onCancel}>
+        <button type="button" className="market-button" ref={heading && focusOnLoss(heading)} disabled={busy} onClick={onCancel}>
           Never mind
         </button>
         {busy && <MarketTicker text="disputing" />}
@@ -682,6 +689,9 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   readonly movedAt: { readonly current: number };
 }) {
   const now = useNow();
+  useSubmissions();
+  const sent = submission(job);
+  const confirming = !!sent && !sent.failure;
   const waitsForPerson = needsPerson(job, now);
   const [open, setOpen] = useState(waitsForPerson || focused);
   // The one copy of the stars paid with an approval: the rating quote the person reviewed, and the
@@ -696,6 +706,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
     waited.current = waitsForPerson;
   }, [waitsForPerson]);
   const row = useRef<HTMLLIElement | null>(null);
+  const heading = useRef<HTMLButtonElement>(null);
   const [onScreen, show] = useOnScreen(row, open);
   useEffect(() => {
     if (!focused) return;
@@ -703,7 +714,9 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
     show();
     row.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     // The button that asked is on a tab that is hidden now. Go on from the job, by keyboard too.
-    row.current?.querySelector("button")?.focus({ preventScroll: true });
+    const active = document.activeElement;
+    if (!active || active === document.body || !document.contains(active) || active.closest("[hidden],[inert]"))
+      heading.current?.focus({ preventScroll: true });
     onFocused();
   }, [focused, onFocused, show]);
   const [asking, setAsking] = useState(false);
@@ -714,9 +727,34 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   const [references, setReferences] = useState<ReviewDraft["attachments"]>([]);
   /** For a job with private files: the person knows that anybody can read the note and files of this decision. */
   const [publicNote, setPublicNote] = useState(false);
-  const { record, changed, retry, showGaps, paused, reading: termsReading, validUntil } = useReviewRecord(job, open && onScreen);
+  const action = useAction(refresh);
+  // Two presses can arrive before React disables the button. The wallet also checks its saved send.
+  const inFlight = useRef<Promise<boolean> | null>(null);
+  const [reservedHeight, setReservedHeight] = useState<number>();
+  const [decidingFrom, setDecidingFrom] = useState<JobView["status"]>();
+  /** The delivery the person decided about. The paid row comes before its details are read again. */
+  const decided = useRef<JobResult | null>(null);
+  const decide: typeof action.run = (work, scope) => {
+    if (inFlight.current) return inFlight.current;
+    setDecidingFrom(job.status);
+    const place = row.current?.getBoundingClientRect();
+    // Only a card that ends on the screen has something below it that could move under the pointer.
+    setReservedHeight(place && !(place.bottom > window.innerHeight) ? place.height : undefined);
+    inFlight.current = action.run(work, scope).then(ok => {
+      if (!ok) setReservedHeight(undefined);
+      return ok;
+    }).finally(() => {
+      inFlight.current = null;
+      setDecidingFrom(undefined);
+    });
+    return inFlight.current;
+  };
+  // The confirmed row arrives before the full answer. Give that answer the first chance to supply the receipt.
+  const readDetails = open && onScreen && !confirming && (!decidingFrom || decidingFrom === job.status);
+  const { record, changed, retry, showGaps, paused, reading: termsReading, validUntil } = useReviewRecord(job, readDetails);
   const hasDisputeReceipt = record?.publication?.action === "dispute" && (record.publication.confirmed || !!record.publication.signature);
-  const paymentBlocked = job.canApprove && (changed || (record?.termsAvailable && !record.quote) || record?.quote?.canPay === false);
+  const paymentSent = record?.publication?.action === "approve" && (record.publication.confirmed || !!record.publication.signature);
+  const paymentBlocked = job.canApprove && (paymentSent || changed || (record?.termsAvailable && !record.quote) || record?.quote?.canPay === false);
   const checkingFiles = job.canApprove && record?.quote?.canPay === null;
   // The seller's row reads a turn-down as soon as it shows the buyer's reason (rt16-b bug 2).
   const seen = sellerTurnDownView(job, record, now);
@@ -729,11 +767,23 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
     : unsent.action === "change" ? job.canAskChanges && offered("change")
     : unsent.action === "reject" ? job.canRefund && job.status === "delivered" && offered("reject")
     : job.canApprove);
-  const action = useAction(refresh);
   const panelId = useId();
+  const [paid, setPaid] = useState<{
+    readonly hash: string; readonly quote: string | undefined; readonly receiptDue?: boolean;
+  } | null>(null);
+  // A node can answer "confirmed" and return no transaction body yet. Save the open card's one
+  // detail read for the next panel interval. A complete answer cancels the wait.
+  const waitForReceipt = job.status === "paid" && paid !== null && !paid.receiptDue && !job.operatorPayment;
+  useEffect(() => {
+    if (!waitForReceipt) return;
+    const timer = setTimeout(() => setPaid(current => current && { ...current, receiptDue: true }), PANEL_READ_MS);
+    return () => clearTimeout(timer);
+  }, [waitForReceipt]);
   // Opened, a row a list shortened is read whole: the request, the checks, the link and every file.
-  const read = useWholeJob(job, open && onScreen);
-  const whole = read.job;
+  const read = useWholeJob(job, readDetails && !waitForReceipt);
+  // What was paid for stays on the card while its receipt is read.
+  const paidFor = read.job.status === "paid" && read.job.result === null ? decided.current : null;
+  const whole = paidFor ? { ...read.job, result: paidFor } : read.job;
   // Different stale list snapshots can disagree with the same delivery. Only a
   // verified agreement or another delivery gives this row a new correction.
   const reread = useRef<string | null>(null);
@@ -785,7 +835,8 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   const holdText = (cut || !shown?.verified || quote?.textAsFile === true || missingFile) && blocked !== null;
   const buying = job.role === "buying";
   const request = isRequest(job);
-  const plain = !asking && !turningDown && !disputing;
+  // Once the network has a decision, its buttons and terms give way to one line. Another one waits for the answer.
+  const plain = !asking && !turningDown && !disputing && !confirming;
   // rt15-a 2: a held job's row read $0.00 while its room worked; the reward is the job's own.
   const price = marketDollars(useHeldPrice(job, workAsks));
   const ratingCost = marketDollars(job.ratingCost);
@@ -870,6 +921,9 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
     return () => { active = false; };
   }, [scope, noteKey]);
   useEffect(() => {
+    if (turningDown && job.status !== "delivered") setTurningDown(false);
+  }, [turningDown, job.status]);
+  useEffect(() => {
     if (!asking) return;
     if (job.status !== "delivered" || (!boundKey && pendingKey !== deliveryRow)) {
       setAsking(false);
@@ -940,8 +994,10 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   const ready = decisionReady({ decision, short, terms, currentQuoteId: record?.quote?.id, note, complete,
     shownHash: whole.result?.hash ?? null, unread, noteAgreed: publicNote || !asksPublicNote });
   // The estimate for a revised deadline moves with the clock. It is not the
-  // review deadline. Likewise, a dollar conversion is not a new fee.
-  const facts = open && decisionQuote && record?.termsAvailable ? {
+  // review deadline. Likewise, a dollar conversion is not a new fee. A row of
+  // the list holds only the beginning of a long delivery, and reading the rest
+  // of it changes nothing: only whole deliveries are compared.
+  const facts = open && complete && decisionQuote && record?.termsAvailable ? {
     costs: JSON.stringify([job.price, decisionQuote.fee, decisionQuote.maximumPriorityFee, decisionQuote.rejectionTotal,
       decisionQuote.rejectionRent, decisionQuote.disputeTotal, decisionQuote.disputeRent, decisionQuote.bond].map(amountKey)),
     payer: JSON.stringify([job.agentId, decisionQuote.payer ?? whole.approvalInMarket ?? job.approvalInMarket]),
@@ -968,7 +1024,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
     : { children: payLabel };
   const funds = useFundingScope(action, payer, debit ?? undefined, disputing ? terms?.bond : undefined, true);
   // Hashing the rendered text or reading attachments can outlive the card.
-  const held = stale || staleRowKey(job, whole, read.state) !== null;
+  const held = confirming || stale || staleRowKey(job, whole, read.state) !== null;
   const review = open && !held && quote && facts && (plain ? !blocked : ready)
     ? JSON.stringify([deliveryKey, quote.id, facts, quote.dailyLimitCents, rating, decision,
         current?.result?.text, current?.result?.files]) : null;
@@ -982,18 +1038,21 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
    * The delivery that the last press pays: until the job says it is paid, the payment failed, or the wallet offers it again
    * with new costs. That it cannot be paid for in between ("Payment is unavailable.") is no news.
    */
-  const [paid, setPaid] = useState<{ readonly hash: string; readonly quote: string | undefined } | null>(null);
   const paying = paid !== null && paid.hash === job.result?.hash && job.canApprove && (action.busy || quote?.canPay !== true || quote.id === paid.quote);
   useEffect(() => {
-    if (!paying || action.busy) return;
+    if (sent?.failure) { setPaid(null); setReservedHeight(undefined); return; }
+    if (!paying || action.busy || confirming) return;
     // It went through, and the list has the paid job in a moment. If it has not, the card says again what it knows.
     const late = setTimeout(() => setPaid(null), 20_000);
     return () => clearTimeout(late);
-  }, [paying, action.busy]);
+  }, [paying, action.busy, confirming, sent?.failure]);
+  const [result, setResult] = useState("");
   const pay = (): void => {
-    if (!guard.take()) return;
+    if (inFlight.current || paymentSent || !guard.take()) return;
+    setResult("");
     setPaid(job.result?.hash ? { hash: job.result.hash, quote: quote?.id } : null);
-    void action.run(approve, funds).then(ok => { if (!ok) setPaid(null); });
+    decided.current = shown?.verified ? shown : null;
+    void decide(approve, funds).then(ok => { if (!ok) setPaid(null); else setResult("Payment submitted."); });
   };
   const approve = async (): Promise<unknown> => {
     // The button always answers: what keeps it from paying is said on the card (a tester's test of 0.1.16).
@@ -1008,7 +1067,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
     // A refusal can arrive before the list changes. Refresh only the terms,
     // leaving a new payment to a fresh press.
     const refused = (error: unknown): never => {
-      if (!termsReading && error instanceof MarketError && ["NOT_ALLOWED", "PRICE_CHANGED", "NOT_ENOUGH_MONEY"].includes(error.code)) retry();
+      if (!termsReading && error instanceof MarketError && ["NOT_ALLOWED", "PRICE_CHANGED", "NOT_ENOUGH_MONEY", "NETWORK"].includes(error.code)) retry();
       throw error;
     };
     if (rating === null) return marketCall("jobs.approve", params).catch(refused);
@@ -1025,7 +1084,8 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   const lookAgain = (): void => { void action.run(() => marketCall("jobs.get", { jobId: job.id })); };
   const confirm = (): void => {
     if (!decision || !terms || !ready) return;
-    void action.run(async () => {
+    setResult("");
+    void decide(async () => {
       try {
         const evidence = await readReviewFiles(files);
         checkReview();
@@ -1040,20 +1100,44 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
         throw error;
       }
     }, funds).then(ok => {
-      if (ok) { setTurningDown(false); setDisputing(false); setAsking(false); retry(); }
+      if (ok) {
+        setResult(decision === "change" ? "Change request submitted." : decision === "reject" ? "Turn-down submitted." : "Dispute submitted.");
+        setTurningDown(false); setDisputing(false); setAsking(false); retry();
+      }
     });
   };
-  const refund = () => action.run(() => sendRefund(job, agentName));
+  const refund = () => decide(async () => {
+    await sendRefund(job, agentName);
+    setResult("Cancellation submitted.");
+  });
   const status = seen.status === "delivered" && !seen.requiredFileNotice && quote?.fileChangeAt !== undefined && quote.deliveryHash === hash
     ? `Without an answer, Market asks for changes from ${whenWords(quote.fileChangeAt)}.` : jobStatusText(seen);
+  // Keep the next job in place through submission and confirmation. The space goes with the next scroll, which moves the list
+  // anyway, or when the person goes on in this card.
+  const reserved = open && reservedHeight;
+  useEffect(() => {
+    if (!reservedHeight || decidingFrom || confirming) return;
+    const free = (): void => setReservedHeight(undefined);
+    if (!onScreen) return free();
+    const card = row.current;
+    document.addEventListener("scroll", free, { capture: true, passive: true });
+    card?.addEventListener("click", free);
+    return () => {
+      document.removeEventListener("scroll", free, { capture: true });
+      card?.removeEventListener("click", free);
+    };
+  }, [reservedHeight, decidingFrom, confirming, onScreen]);
+  const answer = !result ? "" : job.status === "paid" ? "Paid." : job.status === "refunded" ? "Refunded."
+    : job.status === "changes_requested" ? "Changes requested." : job.status === "in_review" ? "In review." : result;
 
   return (
-    <li className={`market-job${open ? " open" : ""}`} ref={row}>
-      <button type="button" className={reviewRowWarning(seen, now) ? "market-job-row market-warn" : "market-job-row"} aria-expanded={open} aria-controls={panelId} onClick={() => { setOpen(!open); show(); }}>
-        <span className={`market-status market-status-${statusTone(seen, now)}`}>{statusLabel(seen, now)}</span>
+    <li className={`market-job${open ? " open" : ""}`} ref={row}
+      style={reserved ? { boxSizing: "border-box", minHeight: reserved } : undefined}>
+      <button ref={heading} type="button" className={reviewRowWarning(seen, now) ? "market-job-row market-warn" : "market-job-row"} aria-expanded={open} aria-controls={panelId} onClick={() => { if (reserved) { setPaid(null); setReservedHeight(undefined); } setOpen(!open); show(); }}>
+        <span className={`market-status market-status-${statusTone(seen, now)}`}>{confirming ? "Sent" : statusLabel(seen, now)}</span>
         <span className="market-job-main">
           <strong>{jobTitle(job.title)}</strong>
-          <span className="market-muted">{workingJobText(seen, workAsks, status, now)}</span>
+          <span className="market-muted">{confirming ? SENT : sent?.failure ?? workingJobText(seen, workAsks, status, now)}</span>
           <ReviewTimeLeft job={seen} now={now} />
           {sellerRowStars(job) !== null && <span className="market-muted market-row-stars">{sellerRowStars(job)}</span>}
         </span>
@@ -1065,6 +1149,12 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
           <path d="m3 4.5 3 3 3-3" />
         </svg>
       </button>
+      <MarketStatus text={confirming ? SENT : sent?.failure ?? answer} />
+      {sent?.failure && <div role="alert" className="market-warn">{sent.failure}{" "}
+        <button type="button" className="market-link" onClick={() => {
+          forgetSubmission(job.id); setOpen(true); show(); read.retry(); refresh();
+        }}>Check job</button>
+      </div>}
       {open && (
         <fieldset className="market-job-panel" id={panelId} disabled={held}>
           {features.includes("child-hires") && <SupplierTimeline job={job}/>}
@@ -1072,7 +1162,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
             usage={whole.modelUsage as import("react").ComponentProps<typeof JobMargin>["usage"]}
             credit={(whole as JobView & {settledSellerCredit?: JobView["price"] | null}).settledSellerCredit ?? null}/>}
           <Steps job={seen} now={now} />
-          <WholeJobNote state={read.state} onRetry={read.retry} />
+          <WholeJobNote state={read.state === "reading" && (waitForReceipt || paidFor) ? "whole" : read.state} onRetry={read.retry} />
           <p className="market-muted market-job-when">
             {!buying ? "Taken" : !publicationKnown(whole) || ["starting", "needs_approval", "failed", "declined", "refunded", "problem"].includes(whole.status)
               ? "Created" : request ? "Posted" : "Hired"} {timeAgo(jobStartedAt(whole), now)}
@@ -1115,7 +1205,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
           <TurnDownFacts job={job} now={now} />
           {features.includes("worker-waiver-v1") && plain && !hasDisputeReceipt && !paused && !stale &&
             !record?.draft && seen.role === "working" && seen.canDispute && seen.turnDown?.disputable &&
-            !seen.turnDown.disputed && <AcceptTurnDown key={scope + job.id + seen.turnDown.disputeEndsAt}
+            !seen.turnDown.disputed && <AcceptTurnDown heading={heading} key={scope + job.id + seen.turnDown.disputeEndsAt}
               job={seen} now={now} busy={action.busy} run={action.run} />}
           {recordNote !== null && <p className="market-muted">{recordNote}</p>}
           {record && <ReviewHistory jobId={job.id} record={record} retry={retry} showGaps={showGaps} again={tryAgain} />}
@@ -1130,11 +1220,14 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
             {needsPrivate ? "Collect the private delivery and read it before paying." : blocked.text}
           </p>}
           {paymentBlocked && plain && !paying && <p className="market-muted" role="status">
-            {changed ? "The delivery or costs changed." : quote?.paymentBlockedReason ?? "Payment is unavailable."} <button type="button" className="market-link" disabled={action.busy} onClick={retry}>Check the delivery again</button>
+            {paymentSent ? "Checking the payment." : changed ? "The delivery or costs changed." : quote?.paymentBlockedReason ?? "Payment is unavailable."} <button type="button" className="market-link" disabled={action.busy} onClick={retry}>Check the delivery again</button>
           </p>}
           {plain && record?.draft && <button type="button" className="market-button" disabled={!complete}
             onClick={() => begin(record.draft!.action, record.draft!)}>Review chat draft</button>}
-          {changes && decisionQuote && <ReviewUpdate changes={changes} action={decision} quote={decisionQuote} job={job} payers={payers} />}
+          <p role="status" className={changes && decisionQuote ? "market-warn" : "market-sr"}>
+            {changes && decisionQuote && changes + " Check the new terms before confirming."}
+          </p>
+          {changes && decisionQuote && <ReviewUpdate action={decision} quote={decisionQuote} job={job} payers={payers} />}
           {decision && <>
             <label className="market-field">
               <span>{asking ? "What should change?" : turningDown ? "Why are you turning this down?" : "What evidence supports your dispute?"}</span>
@@ -1160,14 +1253,14 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
               : !(paused && !record?.termsAvailable) && <p className="market-muted" role="status">{decisionTermsWords(record, decision)}</p>)}
             {short !== null && <ReviewNeedsMoney short={short} refresh={() => { refresh(); retry(); }} />}
             {waitsForDelivery && <p className="market-muted" role="status">
-              {unreadWaitLines(whole, now).join(" ")} <button type="button" className="market-link" disabled={action.busy} onClick={lookAgain}>Try again</button>
+              {unreadWaitLines(whole, now).join(" ")} <button type="button" className="market-link" ref={focusOnLoss(heading)} disabled={action.busy} onClick={lookAgain}>Try again</button>
             </p>}
           </>}
           {noteError && <small role="alert">{noteError}</small>}
           {turningDown && <TurnDownWarning job={terms?.rejectionRent
             ? { ...job, firstRecordCost: terms.rejectionRent.lamports === "0" ? null : terms.rejectionRent } : job} />}
           {!buying && !hasDisputeReceipt && (
-            <DisputeOffer key={review} job={terms && seen.turnDown ? { ...seen, turnDown: { ...seen.turnDown, bond: terms.bond } } : seen}
+            <DisputeOffer heading={heading} key={review} job={terms && seen.turnDown ? { ...seen, turnDown: { ...seen.turnDown, bond: terms.bond } } : seen}
               agentName={payer?.name ?? agentName} now={now} confirming={disputing} busy={action.busy}
               canAsk={offered("dispute")} onAsk={() => begin("dispute")} canConfirm={ready}
               onConfirm={confirm}
@@ -1179,34 +1272,35 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
             {decisionQuote.submissionBound ? `You decide about delivery ${decisionQuote.submissionCount} only.` : `You are reviewing delivery ${decisionQuote.submissionCount}.`}
           </p>}
           <div className="market-actions">
+            {confirming && <span className="market-muted">{SENT}</span>}
             {ratingOffered && record?.quote &&
               <BundledRating key={record.quote.id} jobId={job.id} value={rating} disabled={action.busy}
                 picked={picked} onPick={(score) => setPick({ key: pickFor, score })}
                 onChange={(quote) => { const reviewed = record.quote!.id; setStars(quote && { reviewQuoteId: reviewed, quote }); }} />}
             {/* Nothing is paid for a delivery the person cannot read here (`DeliveryUnread` says why). */}
             {job.canApprove && plain && shown !== null && (paying || (!paymentBlocked && (!record?.termsAvailable || record.quote?.canPay === true || checkingFiles))) && (
-              <button key={review} type="button" className={declined ? "market-button" : "market-button market-button-primary"} disabled={paying || action.busy || !complete || record === undefined || checkingFiles || holdText}
+              <button key={review} ref={focusOnLoss(heading)} type="button" className={declined ? "market-button" : "market-button market-button-primary"} disabled={paying || action.busy || !complete || record === undefined || checkingFiles || holdText}
                 onClick={pay} {...(paying || action.busy ? { children: "Paying…" } : payButton)} />
             )}
             {guard.held && <CardReadyNote guard={guard} />}
-            {job.canAskChanges && plain && offered("change") && (
+            {job.canAskChanges && plain && !paymentSent && offered("change") && (
               <button type="button" className="market-button" disabled={action.busy} onClick={() => begin("change")}>
                 Ask for changes
               </button>
             )}
             {asking && (
               <>
-                <button key={review} type="button" className="market-button market-button-primary" disabled={action.busy || !ready} onClick={confirm}>
+                <button key={review} ref={focusOnLoss(heading)} type="button" className="market-button market-button-primary" disabled={action.busy || !ready} onClick={confirm}>
                   {action.busy ? "Sending…" : "Send"}
                 </button>
-                <button type="button" className="market-button" disabled={action.busy} onClick={() => void action.run(async () => {
+                <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={action.busy} onClick={() => void action.run(async () => {
                   if (await keepNote("")) { setAsking(false); setNote(""); }
                 })}>
                   Never mind
                 </button>
               </>
             )}
-            {job.canRefund && plain && job.status === "delivered" && offered("reject") && (
+            {job.canRefund && plain && !paymentSent && job.status === "delivered" && offered("reject") && (
               <button type="button" className={declined ? "market-button market-button-primary" : "market-button"} disabled={action.busy || !complete}
                 onClick={() => begin("reject")}>Turn it down</button>
             )}
@@ -1215,11 +1309,11 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
             )}
             {job.canRefund && plain && job.status === "needs_approval" && (
               <button type="button" className="market-button" disabled={action.busy}
-                onClick={() => void refund()}>{request ? "Do not post" : "Do not hire"}</button>
+                ref={focusOnLoss(heading)} onClick={() => void refund()}>{request ? "Do not post" : "Do not hire"}</button>
             )}
             {refundQuote !== null && plain && (
               // The dialog lives outside the disabled fieldset. Drop it if the job changes or is held for a fresh read.
-              <CancelJob key={JSON.stringify([held, job.task, job.status, job.price.mint, job.price.units ?? job.price.lamports, job.firstRecordCost?.lamports, refundQuote])}
+              <CancelJob heading={heading} key={JSON.stringify([held, job.task, job.status, job.price.mint, job.price.units ?? job.price.lamports, job.firstRecordCost?.lamports, refundQuote])}
                 job={whole} refundQuote={refundQuote} agentName={agentName} disabled={held || action.busy} onConfirm={refund} />
             )}
             {cancelUnread && plain && <>
@@ -1230,10 +1324,10 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
             </>}
             {turningDown && (
               <>
-                <button key={review} type="button" className="market-button market-button-danger" disabled={action.busy || !ready} onClick={confirm}>
+                <button key={review} ref={focusOnLoss(heading)} type="button" className="market-button market-button-danger" disabled={action.busy || !ready} onClick={confirm}>
                   {action.busy ? "Turning it down…" : "Yes, turn it down"}
                 </button>
-                <button type="button" className="market-button" disabled={action.busy} onClick={() => { setTurningDown(false); action.clear(); }}>
+                <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={action.busy} onClick={() => { setTurningDown(false); action.clear(); }}>
                   Never mind
                 </button>
               </>
@@ -1243,7 +1337,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
                 View the receipt
               </button>
             )}
-            {held && !paying && job.status !== "paid" && <MarketTicker text="checking this job again" />}
+            {held && !confirming && !paying && job.status !== "paid" && <MarketTicker text="checking this job again" />}
           </div>
           <JobReceipt job={whole} own={!buying ? agentName ?? "your agent" : fromMain ? "your main balance" : agentName ? `${agentName}'s own money` : "the agent's own money"}>
             {whole.operatorPayment && <PayoutReceipt payment={whole.operatorPayment} />}

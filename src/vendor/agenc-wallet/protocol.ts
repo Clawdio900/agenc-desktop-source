@@ -262,6 +262,7 @@ export interface WalletMethods extends ConnectionMethods, MoneyMethods, ListingM
     result: WalletMethods["market.post"]["result"];
   };
   /** Owner previews. These always wait for a separate approvals.decide. */
+  "wallet.prepareHire": { params: { listing: string; version?: string; provider?: string }; result: null };
   "wallet.quoteHire": WalletMethods["market.hire"];
   "wallet.quotePost": { params: WalletMethods["wallet.post"]["params"]; result: WalletMethods["market.post"]["result"] };
 
@@ -465,12 +466,22 @@ export const AGENT_METHODS: readonly WalletMethod[] = [
   "jobs.rate",
 ];
 
+/** The owner's row and journal totals at confirmation. Receipts and balances follow on the usual reads. */
+export interface ConfirmedJob {
+  job: JobView;
+  held: Money;
+  buyer: Pick<AgentView, "spent" | "usdcHeld" | "usdcSpent"> & { held?: Money };
+  activity?: ActivityView;
+}
+
 /** Server-pushed notification: something a panel should re-read. */
 export type WalletEvent =
   | { type: "overview" }
-  | { type: "job"; jobId: string }
+  | { type: "job"; jobId: string; confirmed?: ConfirmedJob;
+      /** The RPC accepted the signed bytes. id is the approval, review quote or cancellation's job id. */
+      submitted?: { id: string; job: JobView; action: string } }
   | { type: "approval"; approvalId: string }
-  | { type: "activity" };
+  | { type: "activity"; entry?: ActivityView; submitted?: { method: string; id: string; signature: string } };
 
 export interface RpcRequest {
   id: number;

@@ -77,7 +77,7 @@ export interface GitPanelServiceOptions {
   readonly outsideWorktreesDirectory?: string;
   /** Where the panel keeps its small state file (setup scripts, made worktrees). */
   readonly storageDirectory: string;
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env?: NodeJS.ProcessEnv | (() => Promise<NodeJS.ProcessEnv>);
   readonly writeMessage?: (diff: string) => Promise<string>;
   readonly baseRef?: (cwd: string) => Promise<string>;
   readonly platform?: NodeJS.Platform;
@@ -263,9 +263,10 @@ export function createGitPanelService(options: GitPanelServiceOptions): GitPanel
   const now = options.now ?? Date.now;
   const stateFile = path.join(options.storageDirectory, "panel-state.json");
   const disabledHooks = path.join(options.storageDirectory, "no-hooks");
-  const gitEnv = (offline: boolean) => ({ ...guardedGitEnvironment(options.env ?? process.env, offline), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" });
-  const baseEnv = gitEnv(false);
-  const offlineEnv = gitEnv(true);
+  const environment = () => typeof options.env === "function" ? options.env() : options.env ?? process.env;
+  const gitEnv = async (offline: boolean) => ({
+    ...guardedGitEnvironment(await environment(), offline), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C",
+  });
   /** Checkouts whose own settings change how git reaches a remote: git gets no transport there, and those settings put back. */
   const rewired = new Map<string, ProjectGitSettings>();
   const setupRuns = new Map<string, GitSetupRun>();
@@ -278,7 +279,7 @@ export function createGitPanelService(options: GitPanelServiceOptions): GitPanel
     const own = rewired.get(cwd);
     const result = await run("git", ["--no-pager", ...guardedGitOptions(disabledHooks),
       "-c", "core.quotePath=false", "-c", "color.ui=false", ...(own?.without ?? []), ...args], {
-      cwd, env: own ? offlineEnv : baseEnv, timeout: extra.timeout ?? 20_000, ...(extra.maxBuffer ? { maxBuffer: extra.maxBuffer } : {}),
+      cwd, env: await gitEnv(!!own), timeout: extra.timeout ?? 20_000, ...(extra.maxBuffer ? { maxBuffer: extra.maxBuffer } : {}),
     }).catch(() => { throw new PanelError(`Git could not run ${args[0]} here.`); });
     if (!accepted.includes(result.code)) {
       const failure = new PanelError(`Git ${args[0]} failed.`);
@@ -904,7 +905,7 @@ export function createGitPanelService(options: GitPanelServiceOptions): GitPanel
         if (!sync.upstream) return { ok: false, message: "Push this branch first, then open the pull request." };
         if (sync.ahead > 0) return { ok: false, message: "Push your latest commits first, then open the pull request." };
         // gh runs git itself: the same guard through git's environment config.
-        const ghEnv: NodeJS.ProcessEnv = { ...guardedGitCallerEnvironment(options.env ?? process.env, disabledHooks),
+        const ghEnv: NodeJS.ProcessEnv = { ...guardedGitCallerEnvironment(await environment(), disabledHooks),
           GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" };
         const upstream = await upstreamOf(repo.root, branch);
         const head = upstream ? upstream.merge.replace(/^refs\/heads\//, "") : branch;
@@ -935,7 +936,7 @@ export function createGitPanelService(options: GitPanelServiceOptions): GitPanel
 
     async editors() {
       const found: EditorChoice[] = [];
-      const folders = searchPathFolders(options.env ?? process.env, platform);
+      const folders = searchPathFolders(await environment(), platform);
       const home = os.homedir();
       for (const editor of EDITORS) {
         let present = false;
@@ -944,7 +945,7 @@ export function createGitPanelService(options: GitPanelServiceOptions): GitPanel
             if (await exists(path.join("/Applications", app)) || await exists(path.join(home, "Applications", app))) { present = true; break; }
           }
         } else if (platform === "win32") {
-          const local = (options.env ?? process.env).LOCALAPPDATA;
+          const local = (await environment()).LOCALAPPDATA;
           for (const relative of editor.windows) if (local && await exists(path.join(local, relative))) { present = true; break; }
         } else {
           outer: for (const command of editor.commands) {
@@ -972,13 +973,13 @@ export function createGitPanelService(options: GitPanelServiceOptions): GitPanel
             }
           }
         } else if (platform === "win32") {
-          const local = (options.env ?? process.env).LOCALAPPDATA;
+          const local = (await environment()).LOCALAPPDATA;
           for (const relative of editor.windows) {
             const full = local ? path.join(local, relative) : "";
             if (full && await exists(full)) { await launch(full, [repo.root]); return { ok: true, message: `Opened in ${editor.label}.` }; }
           }
         } else {
-          const folders = searchPathFolders(options.env ?? process.env, platform);
+          const folders = searchPathFolders(await environment(), platform);
           for (const command of editor.commands) {
             for (const folder of folders) {
               const full = path.join(folder, command);

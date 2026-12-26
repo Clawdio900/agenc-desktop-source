@@ -1,11 +1,11 @@
 import { shownWords } from "../../../../shared/strangersWords.js";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ContestAction, ContestEntry, ContestReceipt, JobResult, JobView, Money } from "../../../../vendor/agenc-wallet/types.js";
 import { marketCall, marketDollars, readWholeDelivery, shownDelivery, useNow } from "../../market.js";
 import { amountKey, useCurrentQuote, useQuoteChanges } from "./quoteChanges.js";
 import { whenWords } from "./JobTerms.js";
 import { useFundingScope, type ReviewPayer } from "./reviewMoney.js";
-import { ActionError, add, openWebAddress, useAction } from "./parts.js";
+import { ActionError, add, openWebAddress, useAction, focusOnLoss, MarketStatus } from "./parts.js";
 import { DeliveryAddresses, DeliveryText } from "./DeliveryText.js";
 import { MissingDeliveryFiles, missingFromDelivery, needsUnnamedFile, type CheckedDeliveryFiles } from "./MissingDeliveryFiles.js";
 import { isKeptDelivery, isWebAddress, OWN_ADDRESS, shownAddress } from "./webAddress.js";
@@ -29,6 +29,8 @@ function Entry({ entry, jobId, acceptance, live, release, busy, draft, names, fu
   live: number; release: boolean; busy: boolean; names: WalletNames;
   draft: (entry: ContestEntry, action: ContestAction, reason?: string) => void;
 }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [saved, setSaved] = useState("");
   const [reason, setReason] = useState("");
   const missing = incomplete(entry, acceptance, full);
   const text = full?.text ?? entry.text;
@@ -39,7 +41,7 @@ function Entry({ entry, jobId, acceptance, live, release, busy, draft, names, fu
   const read = useAction(() => {});
   const pending = entry.status === "submitted";
   return <li className="market-job-panel">
-    <h4>{outcomes[entry.status]} · {whenWords(entry.submittedAt * 1000)}</h4>
+    <h4 tabIndex={-1} ref={heading}>{outcomes[entry.status]} · {whenWords(entry.submittedAt * 1000)}</h4>
     {/* rt12-a 3: the entrant in words, its addresses behind Details. */}
     <p>Entry from {entrantWords(entry, names)}</p>
     {pending && <MissingDeliveryFiles acceptance={acceptance} checked={entry}
@@ -50,14 +52,16 @@ function Entry({ entry, jobId, acceptance, live, release, busy, draft, names, fu
       Only shares remain. Market cannot release this share. Contact support with job {jobId} and entry {entry.id}.
     </p>}
     {text ? <DeliveryText text={text} also={uri && !opens ? [uri] : []} /> : <p>No hosted text available.</p>}
-    {!full && (entry.textTruncated || (!text && !uri && !files.length)) && <button type="button" className="market-link" disabled={read.busy}
+    {!full && (entry.textTruncated || (!text && !uri && !files.length)) && <button type="button" className="market-link" ref={focusOnLoss(heading)} disabled={read.busy}
       onClick={() => void read.run(async () => show(await readWholeDelivery(jobId, entry.hash, false, entry.id)))}>Read full entry</button>}
     {opens && !isKeptDelivery(uri, entry.hash) && <p className="market-muted">{OWN_ADDRESS} <span className="market-delivery-address" title={uri}>{shownAddress(uri)}</span></p>}
     {opens && <button type="button" className="market-link" onClick={() => openWebAddress(uri)}>{isKeptDelivery(uri, entry.hash) ? "Open verified delivery" : "Open the link"}</button>}
     {uri && !opens && !text && <DeliveryAddresses addresses={[uri]} />}
-    {files.map(file => <button key={file.sha256} type="button" className="market-link" disabled={read.busy}
+    {files.map(file => <button key={file.sha256} type="button" className="market-link" ref={focusOnLoss(heading)} disabled={read.busy}
       onClick={() => void read.run(async () => {
+        setSaved("");
         const saved = await window.agenc.marketSaveFile(jobId, file.sha256);
+        if (saved.ok) setSaved("Saved to " + saved.path);
         if (!saved.ok && !saved.cancelled) throw new Error(saved.message);
       })}>Save {file.name}</button>)}
     <details><summary>Submission record</summary><p>Submitter <code>{entry.worker}</code></p><p>Payout address <code>{entry.recipient}</code></p><p>Fingerprint <code>{entry.hash}</code></p><p>Result data <code>{entry.dataHex}</code></p></details>
@@ -71,11 +75,12 @@ function Entry({ entry, jobId, acceptance, live, release, busy, draft, names, fu
       <textarea value={reason} maxLength={2000} onChange={e => setReason(e.target.value)} disabled={busy} />
     </label>}
     {pending && <div className="market-actions">
-      {!release && <button type="button" className="market-button" disabled={busy || !reason.trim()}
+      {!release && <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={busy || !reason.trim()}
         onClick={() => draft(entry, "reject", reason)}>Reject this entry</button>}
-      {(release || live === 1) && <button type="button" className="market-button" disabled={busy || held || missing}
+      {(release || live === 1) && <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={busy || held || missing}
         onClick={() => draft(entry, release ? "release" : "winner")}>{release ? "Release this share" : "Pay this winner"}</button>}
     </div>}
+    <MarketStatus text={saved} />
     <ActionError error={read.error} detail={read.detail} />
   </li>;
 }
@@ -105,6 +110,8 @@ export function ContestEntries({ job, refresh, names = new Map(), fileReview = t
 
 function PosterEntries({ job, refresh, names, held, payers }: { job: JobView; payers: readonly ReviewPayer[]; refresh: () => void; names: WalletNames; held: boolean }) {
   const action = useAction(refresh);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [result, setResult] = useState("");
   const [page, setPage] = useState<{ entries: ContestEntry[]; next: string | null } | null>(null);
   const [receipts, setReceipts] = useState<{ receipts: ContestReceipt[]; next: string | null } | null>(null);
   const entries = page?.entries ?? job.contestEntries ?? [];
@@ -144,7 +151,10 @@ function PosterEntries({ job, refresh, names, held, payers }: { job: JobView; pa
     draftAction(choice, entry.id, reason);
   };
   return <section aria-label="Contest submissions" className="market-contest">
-    <h4>Contest submissions</h4>
+    <h4 ref={heading} tabIndex={-1}>Contest submissions</h4>
+    <MarketStatus text={result} />
+    <MarketStatus text={quote && (quote.expiresAt <= now ? "This contest quote expired." :
+      changes ? changes + " Check the new terms before confirming." : labels[quote.action] + ". Review the quote.")} />
     {held && <p role="status">Market cannot check a required file without a name. Payment is paused. This opens again when the update is finished.</p>}
     {entries.length === 0 && <p>No submissions on this page.</p>}
     {live > 0 && <p>{job.contestReleaseOpen ? "Selection ended. Only equal shares of the remaining prize can be released. You can no longer reject entries or cancel." :
@@ -153,13 +163,13 @@ function PosterEntries({ job, refresh, names, held, payers }: { job: JobView; pa
       full={opened.get(key(entry))} show={result => setOpened(old => new Map(old).set(key(entry), result))} jobId={job.id} acceptance={job.previewTruncated ? undefined : job.acceptance} live={live}
       release={job.contestReleaseOpen === true} busy={action.busy} draft={draft} names={names} />)}</ul>
     {entries.some((e: ContestEntry & CheckedDeliveryFiles) => e.fileCheckUnavailable) &&
-      <button type="button" className="market-link" disabled={action.busy}
+      <button type="button" className="market-link" ref={focusOnLoss(heading)} disabled={action.busy}
         onClick={() => void action.run(async () => { await marketCall("jobs.get", { jobId: job.id }); setPage(null); })}>Check files again</button>}
     {page && <button type="button" className="market-link" onClick={() => setPage(null)}>Latest entries</button>}
-    {next && <button type="button" className="market-link" disabled={action.busy} onClick={() => void action.run(async () => setPage(await marketCall("jobs.contestPage", { jobId: job.id, after: next })))}>Older entries</button>}
-    {job.contestCancel && <button type="button" className="market-button" disabled={action.busy} onClick={() => draftAction("cancel")}>Quote contest refund</button>}
-    {job.contestClaims?.map(c => <p key={c.claim}>Outstanding claim for {contestPartyWords(c.workerAuthority, names)} <details><summary>Details</summary><code>{c.workerAuthority}</code></details> <button type="button" className="market-button" disabled={action.busy} onClick={() => draftAction("reclaim", c.claim)}>Quote claim recovery</button></p>)}
-    {job.contestCleanup && <button type="button" className="market-button" disabled={action.busy} onClick={() => draftAction("cleanup")}>Quote deposit return</button>}
+    {next && <button type="button" className="market-link" ref={focusOnLoss(heading)} disabled={action.busy} onClick={() => void action.run(async () => setPage(await marketCall("jobs.contestPage", { jobId: job.id, after: next })))}>Older entries</button>}
+    {job.contestCancel && <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={action.busy} onClick={() => draftAction("cancel")}>Quote contest refund</button>}
+    {job.contestClaims?.map(c => <p key={c.claim}>Outstanding claim for {contestPartyWords(c.workerAuthority, names)} <details><summary>Details</summary><code>{c.workerAuthority}</code></details> <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={action.busy} onClick={() => draftAction("reclaim", c.claim)}>Quote claim recovery</button></p>)}
+    {job.contestCleanup && <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={action.busy} onClick={() => draftAction("cleanup")}>Quote deposit return</button>}
     {job.contestReceipt && <details><summary>Owner decisions</summary>
       {(receipts?.receipts ?? [job.contestReceipt]).map(r => <section key={r.quoteId}><h4>{labels[r.action]}</h4>
         <p>Payment record <code>{r.signature}</code></p>{r.entryId && <p>Entry <code>{r.entryId}</code></p>}
@@ -170,7 +180,7 @@ function PosterEntries({ job, refresh, names, held, payers }: { job: JobView; pa
     </details>}
     {quote && <section key={decision} className="market-warn-box" aria-label="Contest decision quote">
       <h4>{labels[quote.action]}</h4>
-      {changes && <p role="status">{changes} Check the new terms before confirming.</p>}
+      {changes && <p aria-hidden="true">{changes} Check the new terms before confirming.</p>}
       {payout && !shown && <p role="status">Open the current entry and choose Read full entry before paying.</p>}
       {quote.entryId && <p>Entry from {who(quote.recipient)}</p>}
       {quote.reason && <p>Reason for rejection: {shownWords(quote.reason)}</p>}
@@ -192,17 +202,19 @@ function PosterEntries({ job, refresh, names, held, payers }: { job: JobView; pa
         <p>Network fee limit {contestExact(quote.networkFee)}</p>
       </details>
       <div className="market-actions">
-        <button type="button" className="market-button market-button-primary" disabled={action.busy || blocked || quote.expiresAt <= now || quote.prize.usdCents === null}
+        <button type="button" className="market-button market-button-primary" ref={focusOnLoss(heading)} disabled={action.busy || blocked || quote.expiresAt <= now || quote.prize.usdCents === null}
           onClick={() => !blocked && void action.run(async () => {
+            setResult("");
             const proof = payout ? await shownDelivery(job.id, quote, shown!, quote.entryId) : {};
             if (!current() || quote.expiresAt <= Date.now()) {
               throw new Error("The entry or quote changed. Review it again.");
             }
-            return marketCall("jobs.decideContest", { jobId: job.id, quoteId: quote.id, approve: true, ...proof });
+            await marketCall("jobs.decideContest", { jobId: job.id, quoteId: quote.id, approve: true, ...proof });
+            setResult("Contest decision submitted.");
           }, funds)}>
           {quote.action === "winner" ? "Confirm and pay winner" : quote.action === "release" ? "Confirm and release share" : quote.action === "reject" ? "Confirm rejection" : `Confirm ${labels[quote.action].toLowerCase()}`}
         </button>
-        <button type="button" className="market-button" disabled={action.busy}
+        <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={action.busy}
           onClick={() => void action.run(() => marketCall("jobs.decideContest", { jobId: job.id, quoteId: quote.id, approve: false }))}>Decline</button>
       </div>
     </section>}

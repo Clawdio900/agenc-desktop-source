@@ -8,6 +8,7 @@ import {rehearseRestoredBusiness} from "./businessRestore.js";
 import {parseBusinessManifest} from "../../vendor/agenc-wallet/business-manifest.js";
 import {app} from "electron";
 import {PeerControls} from "./peerControls.js";
+import { waitForAppSignature } from "../macAppSignature.js";
 import { warmMarketHost } from "./marketWarm.js";
 import { marketSecretExists } from "./marketSecrets.js";
 /**
@@ -122,6 +123,7 @@ export const PANEL_METHODS: ReadonlySet<string> = new Set<WalletMethod>([
   "approvals.get",
   "approvals.outcome",
   "approvals.refresh",
+  "wallet.prepareHire" as WalletMethod,
   "wallet.quoteHire",
   "wallet.quotePost",
   "jobs.contestPage", "jobs.contestReceipts", "jobs.contestQuote",
@@ -161,7 +163,7 @@ export async function panelCall(
   if (method === "wallet.transferQuote" && !isTransferRequest(params)) {
     return { ok: false, error: { code: "BAD_REQUEST", message: "Check the currency, amount and recipient." } };
   }
-  if (method === "wallet.confirmTransfer" && !z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict().safeParse(params).success) {
+  if (method === "wallet.confirmTransfer" && !z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), retry: z.literal(true).optional() }).strict().safeParse(params).success) {
     return { ok: false, error: { code: "BAD_REQUEST", message: "Review a new transfer quote." } };
   }
   if (method === "earn.quote") {
@@ -465,6 +467,7 @@ export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: Trus
   // that runs starts again with the new answer.
   ipcMain.handle("agenc:market:earning:get", async (event): Promise<MarketEarningState> => {
     guard(event);
+    if (waitForAppSignature) await waitForAppSignature();
     return host.earningState();
   });
 
@@ -509,6 +512,7 @@ export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: Trus
   // Settings > Market was opened: an old failure of the job room is checked again (`recheckRoom` decides).
   ipcMain.handle("agenc:market:earning:recheck", async (event): Promise<MarketEarningState> => {
     guard(event);
+    if (waitForAppSignature) await waitForAppSignature();
     return host.recheckRoom();
   });
 
@@ -563,6 +567,7 @@ export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: Trus
   ipcMain.handle("agenc:market:worker:get", async (event, agentId: unknown): Promise<MarketJobWorkerState | null> => {
     guard(event);
     try {
+      if (waitForAppSignature) { await waitForAppSignature(); guard(event); }
       return typeof agentId === "string" ? host.jobWorker(agentId) : null;
     } catch {
       return null;
@@ -575,6 +580,7 @@ export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: Trus
       guard(event);
       if (typeof agentId !== "string" || !isJobWorker(worker)) return null;
       try {
+        if (waitForAppSignature) { await waitForAppSignature(); guard(event); }
         return host.setJobWorker(agentId, worker);
       } catch {
         return null;

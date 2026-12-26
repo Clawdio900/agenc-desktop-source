@@ -163,6 +163,12 @@ describe("one row per thing that needs the person, and a badge that counts them 
     expect(rows(value).map((row) => row.title)).toEqual(["A haiku about a garden is ready"]);
   });
 
+  it.each(["paid", "refunded", "changes_requested", "in_review"] as const)("drops the old review reminder when the wallet says %s", status => {
+    const value = data({ buying: [{ ...delivered, status, canApprove: false }], inbox: [{ ...reminder, jobId: delivered.id }] });
+    expect(waitingCount(value, 0)).toBe(0);
+    expect(rows(value)).toHaveLength(0);
+  });
+
   it("leaves out Check refund on a request waiting for a taker and on a new hire", () => {
     const value = data({ buying: [waitingRequest, newHire], inbox: [refund("job_3"), refund("job_4")] });
     expect(rows(value)).toHaveLength(0);

@@ -1,3 +1,4 @@
+import { appSignature } from "./macAppSignature.js";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
@@ -155,10 +156,14 @@ function verifyMacSignatures(resourcesPath: string, executable: string): void {
   if (!appRoot.endsWith(".app") || !contents.endsWith(`${sep}Contents`)) {
     throw new Error("Packaged Whisper engine is not inside a macOS app bundle");
   }
-  for (const args of [["--verify", "--deep", "--strict", appRoot], ["--verify", "--strict", executable]]) {
-    const result = spawnSync("/usr/bin/codesign", args, { encoding: "utf8", shell: false, timeout: 30_000, maxBuffer: 64 * 1024 });
-    if (result.status !== 0 || result.error) throw new Error("Packaged Whisper code signature is invalid");
+  try {
+    appSignature.verifySync(appRoot, executable);
+  } catch {
+    throw new Error("Packaged Whisper code signature is invalid");
   }
+  const result = spawnSync("/usr/bin/codesign", ["--verify", "--strict", executable],
+    { encoding: "utf8", shell: false, timeout: 30_000, maxBuffer: 64 * 1024 });
+  if (result.status !== 0 || result.error) throw new Error("Packaged Whisper code signature is invalid");
 }
 
 /** Only the trusted app resources root supplies executable paths, never renderer input or inherited env. */

@@ -1,12 +1,17 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   resolvePackagedAgencHome,
   resolvePrivateCoreRuntime,
 } from "./privateCoreRuntime.js";
+
+vi.mock("node:crypto", async original => {
+  const crypto = await original<typeof import("node:crypto")>();
+  return { ...crypto, createHash: vi.fn(crypto.createHash) };
+});
 
 const roots: string[] = [];
 
@@ -93,6 +98,25 @@ describe("resolvePrivateCoreRuntime", () => {
       nodeCommand: join(fixture.root, fixture.files.node),
       pathEntries: [join(fixture.root, "node_modules/.agenc-node/bin")],
     });
+  });
+
+  it.each(["linux", "darwin"])("reuses hashes on %s and notices a same-size edit with restored mtime", platform => {
+    const { resourcesPath, root, files } = privateCoreFixture();
+    const manifest = join(root, "runtime-manifest.json");
+    writeFileSync(manifest, readFileSync(manifest, "utf8").replace("darwin", platform));
+    const file = join(root, files.runtimeMain);
+    const time = new Date(1000000000000);
+    utimesSync(file, time, time);
+    const resolve = () => resolvePrivateCoreRuntime({ resourcesPath, platform, arch: "arm64" });
+    vi.mocked(createHash).mockClear();
+    resolve();
+    resolve();
+    expect(createHash).toHaveBeenCalledTimes(6);
+    // Keep length, inode and mtime identical. Only ctime distinguishes this write.
+    writeFileSync(file, "export [];\n");
+    utimesSync(file, time, time);
+    expect(resolve).toThrow(/integrity check failed/);
+    expect(createHash).toHaveBeenCalledTimes(7);
   });
 
   it("fails closed when critical runtime bytes change", () => {

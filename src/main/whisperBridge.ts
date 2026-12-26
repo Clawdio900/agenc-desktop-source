@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PACKAGED_WHISPER_ENGINE_REPAIR } from "./whisperEngine.js";
 import { WHISPER_CORE_UPGRADE_REQUIRED } from "../shared/whisperSetup.js";
 import { WHISPER_LANGUAGES, WHISPER_MAX_PROMPT_CHARS, WHISPER_MAX_AUDIO_BYTES, isWhisperByteCount, type WhisperStatus, type WhisperTranscription, type WhisperTranscribeRequest } from "../shared/whisper.js";
 import type { JsonObject } from "../vendor/agenc-sdk/protocol.js";
@@ -11,6 +12,7 @@ export interface WhisperHostContext {
   packaged?: boolean;
   /** Main-process validation only; never renderer-supplied diagnostics. */
   engineError?: () => string | undefined;
+  waitForRuntime?: () => Promise<void>;
   /**
    * Core's install RPC reports nothing until the model is verified. This
    * watches the download it writes and calls back with the bytes on disk.
@@ -90,7 +92,11 @@ export function parseWhisperRequest(input: unknown): WhisperTranscribeRequest {
   return parsed.data;
 }
 
+// Only fixed, locally supplied diagnostics may reach the renderer.
+class EngineError extends Error {}
+
 function publicError(error: unknown, context: WhisperHostContext): Error {
+  if (error instanceof EngineError) return new Error("WHISPER_ENGINE_UNAVAILABLE: " + error.message);
   const message = error instanceof Error ? error.message : "";
   // Never relay Core stderr, paths, audio or arbitrary error payloads to the renderer.
   if (message === INVALID || message === CANCELLED || message === UNAVAILABLE || message === INSTALL_TIMEOUT || message === "WHISPER_BUSY: Wait for the current local Whisper operation to finish." || message === "WHISPER_TIMEOUT: Local Whisper took too long. Try a shorter recording.") return new Error(message);
@@ -110,10 +116,9 @@ export class WhisperBridge {
   constructor(private readonly connect: (timeoutMs: number) => Promise<WhisperClient>, private readonly context: WhisperHostContext = {}) {}
 
   async status(owner: object): Promise<WhisperStatus> {
-    const engineError = this.context.engineError?.();
-    if (engineError) return { available: false, reason: engineError, engine: "whisper.cpp", models: [] };
     try { return parseStatus(await this.run(owner, "status", {}), this.context); }
     catch (error) {
+      if (error instanceof EngineError) return { available: false, reason: error.message, engine: "whisper.cpp", models: [] };
       if (error instanceof Error && error.message === CANCELLED) throw error;
       if (typeof error === "object" && error !== null && "code" in error && error.code === -32601) {
         return { available: false, reason: WHISPER_CORE_UPGRADE_REQUIRED, engine: "whisper.cpp", models: [] };
@@ -192,7 +197,6 @@ export class WhisperBridge {
    */
   private async run(owner: object, lane: Lane, params: JsonObject, id?: string, onStop?: () => void, onProgressReset?: (reset: () => void) => void): Promise<unknown> {
     if (this.closed) throw new Error(UNAVAILABLE);
-    if (this.context.engineError?.()) throw new Error("WHISPER_ENGINE_UNAVAILABLE");
     let operations = this.owners.get(owner);
     if (operations?.has(lane) || this.inflight.size >= 8) throw new Error("WHISPER_BUSY: Wait for the current local Whisper operation to finish.");
     if (!operations) { operations = new Map(); this.owners.set(owner, operations); }
@@ -229,6 +233,14 @@ export class WhisperBridge {
       deadline = setTimeout(expire, INSTALL_IDLE_TIMEOUT);
     });
     const work = (async () => {
+      // Register cancellation before the wait, so a stopped recording never connects.
+      if (this.context.waitForRuntime) {
+        try { await this.context.waitForRuntime(); }
+        catch { throw new EngineError(PACKAGED_WHISPER_ENGINE_REPAIR); }
+        if (operation.stopped) throw new Error(CANCELLED);
+      }
+      const problem = this.context.engineError?.();
+      if (problem) throw new EngineError(problem);
       // The connection's own request timeout must not cut a progressing install
       // short at the old fixed deadline; `ceiling` is the real outer bound and
       // fires first regardless, since it was armed before this connects.

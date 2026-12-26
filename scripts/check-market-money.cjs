@@ -59,7 +59,8 @@ app.whenReady().then(async () => {
       if (lines.length !== 1 || !id) throw Error("Expected one nonempty receipt");
       return id;
     };
-    const pendingText = "Transfer sent, waiting for the network.";
+    // The fixture loses the network's answer, so the card cannot say that the transfer was sent.
+    const pendingText = "Checking the transfer.";
     const status = root => root.querySelector('[role="status"]')?.innerText;
     const transfer = await wait(()=>section("Transfer quote"));
     const amounts = [...details(transfer).querySelectorAll("p")].map(p=>p.innerText);

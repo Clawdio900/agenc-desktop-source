@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { parseUsdc } from "../../../../vendor/agenc-wallet/format.js";
 import { MarketSelect } from "./parts.js";
 
@@ -42,6 +43,8 @@ export function UsdcInput({
   transfer?: boolean;
   price?: boolean;
 }) {
+  const problem = useId();
+  const invalid = !!value && !parseUsdc(value);
   return (
     <span className="market-field">
       {transfer && <span>{label}</span>}
@@ -49,6 +52,8 @@ export function UsdcInput({
       <input
         className="market-text"
         aria-label={label}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? problem : undefined}
         inputMode="decimal"
         maxLength={21}
         placeholder="1.00 USDC"
@@ -56,7 +61,7 @@ export function UsdcInput({
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />
-      {value && !parseUsdc(value) && <small>Enter a positive amount with up to six decimal places.</small>}
+      {invalid && <small id={problem}>Enter a positive amount with up to six decimal places.</small>}
       <small>Fees and rent use SOL.</small>
     </span>
   );

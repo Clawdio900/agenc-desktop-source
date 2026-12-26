@@ -88,6 +88,7 @@ function start(options: {
   clientPolicy?: ClientPolicyPort;
   sharedReads?: SharedReadsLink;
   entry?: { file: string; kind: "bundle" | "checkout" } | null;
+  waitForRuntime?: () => Promise<void>;
   resolveNode?: () => string;
   secret?: Buffer;
   background?: BackgroundServiceManager;
@@ -102,6 +103,7 @@ function start(options: {
     userDataPath,
     keyDoorReady: options.keyDoorReady,
     resolveService: () => (options.entry === undefined ? { file: checkout, kind: "checkout" } : options.entry),
+    waitForRuntime: options.waitForRuntime,
     resolveNode: options.resolveNode ?? (() => node!),
     serviceEnv: () => options.serviceEnv ?? { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
     unlockSecret: () => (options.secret !== undefined ? Buffer.from(options.secret) : randomBytes(32)),
@@ -129,6 +131,23 @@ function start(options: {
   hosts.push(host);
   return { host, userDataPath, lines, states };
 }
+
+it("waits for verification before starting the wallet, the catalog or the update probe", async () => {
+  let refuse!: (error: Error) => void;
+  const verification = new Promise<void>((_, reject) => { refuse = reject; });
+  void verification.catch(() => {});
+  const resolveNode = vi.fn(() => { throw new Error("unexpected runtime lookup"); });
+  const { host } = start({ waitForRuntime: () => verification, resolveNode });
+  const opening = host.ensureStarted();
+  const probe = host.prepareUpdateCapability();
+  const search = Promise.resolve().then(() => host.publicSearch({}));
+  await Promise.resolve();
+  refuse(new Error("bad signature"));
+  const [,, result] = await Promise.allSettled([opening, probe, search]);
+  expect(resolveNode).not.toHaveBeenCalled();
+  expect(host.state.status).toBe("unavailable");
+  expect(result).toMatchObject({ status: "rejected", reason: new Error("bad signature") });
+});
 
 const waitFor = async (done: () => boolean, ms = 20_000): Promise<boolean> => {
   for (const end = Date.now() + ms; Date.now() < end; ) {

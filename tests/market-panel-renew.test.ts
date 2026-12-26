@@ -105,7 +105,7 @@ it("accepts canonical accents but never silently rewrites exponents", async () =
 it("renews once per expiry, ignores focus bursts and compares the totals only for the same brief", async () => {
   const f = await form();
   await f.draw();
-  await tick(250);
+  await tick(130);
   expect(f.call).toHaveBeenCalledTimes(1);
   f.total(162);
   await tick(life - 1);
@@ -293,11 +293,13 @@ it.each(["USDC post", "SOL post", "USDC hire"])("keeps the %s draft through a bu
     expect(view.querySelector(currency)).toBeTruthy();
     expect(view.querySelector(reward)!.value).toBe("1.20");
   }
-  expect(call).not.toHaveBeenCalled();
+  // Opening the form may read the service ahead. No price is asked for.
+  const priced = () => call.mock.calls.filter(([method]) => method !== "wallet.prepareHire");
+  expect(priced()).toEqual([]);
   await draw(false);
   await tick(250);
-  expect(call).toHaveBeenCalledTimes(1);
-  expect(call.mock.calls[0]).toMatchObject(hire
+  expect(priced()).toHaveLength(1);
+  expect(priced()[0]).toMatchObject(hire
     ? ["wallet.quoteHire", { request, agentId: "writer", expectedMint: USDC_MINT }]
     : ["wallet.quotePost", { request, reward: usdc ? { units: "1200000" } : { usdCents: 120 } }]);
 });

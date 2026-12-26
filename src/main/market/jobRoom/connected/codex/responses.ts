@@ -352,6 +352,7 @@ export function createCodexProxy(
     delivered = false;
   // Why the job's model request could not be completed, in this file's words only (`upstreamReason`).
   let problem: string | null = null;
+  let fileAnswer: string | undefined;
   const note = (reason: string) => { problem ??= reason; };
 
   /** Whether the provider refuses the login itself, by its own check, which sends nothing of the job. */
@@ -441,6 +442,7 @@ export function createCodexProxy(
     beforeCommand: () => [weight, 16 * 1024 * handed++] as const,
     costUsd: () => spent / TICKS_PER_DOLLAR,
     finished: () => delivered && !failed && !busy && !expired(),
+    isFileAnswer: (text: string) => fileAnswer === text,
     /** Why a model request could not be completed, for the job's failure line: fixed words and the provider's identifiers. */
     problem: () => problem,
     async request(v: unknown): Promise<RoomReply> {
@@ -472,9 +474,12 @@ export function createCodexProxy(
       weight = Buffer.byteLength(JSON.stringify(v.body) ?? "");
       handed = 0;
       if (ran !== undefined && nearlyFull(weight)) record.words.set(ran, NEARLY_FULL);
+      let closing = false;
       const write = (): ProviderRequest => {
         const data = inference(v.body, plan, model, record, at.effort);
-        if (ran === undefined || !nearlyOver(mode, choice, Buffer.byteLength(JSON.stringify(data)), budget - spent, lastCall, (limits.deadline ?? Infinity) - now())) return data;
+        if (ran === undefined) return data;
+        closing = nearlyOver(mode, choice, Buffer.byteLength(JSON.stringify(data)), budget - spent, lastCall, (limits.deadline ?? Infinity) - now());
+        if (!closing) return data;
         record.words.set(ran, NEARLY_OVER);
         return inference(v.body, plan, model, record, at.effort);
       };
@@ -522,6 +527,8 @@ export function createCodexProxy(
         // An answer whose route asks for one more request in the turn (`end_turn` false) is not the job's last.
         delivered = final.end_turn !== false && last?.type === "message" && last.phase !== "commentary" &&
           stream.items.every((item) => item.type === "message");
+        fileAnswer = closing && delivered && last?.type === "message" && last.phase !== "partial_answer"
+          ? last.content.map(part => part.text).join("") : undefined;
         return { status: 200, type: "text/event-stream", body: stream.body };
       } catch (error) {
         failed = true;

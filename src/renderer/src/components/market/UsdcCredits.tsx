@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { creditAmount, matchesCollection, matchesCreditQuote, validCredit, type CreditQuote, type UsdcCredit } from "../../../../shared/usdcCredits.js";
+import { followOperation } from "../../marketSubmissions.js";
+import { useEffect, useState } from "react";
+import { creditAmount, matchesCreditQuote, validCredit, type CreditQuote, type UsdcCredit } from "../../../../shared/usdcCredits.js";
 import type { PaymentOutcome } from "../../../../vendor/agenc-wallet/money-operations.js";
 import type { WalletOverview } from "../../../../vendor/agenc-wallet/types.js";
 import { marketCall, MarketError, useNow } from "../../market.js";
 import { ActionError, useAction } from "./parts.js";
-import { TransferQuote } from "./TransferQuote.js";
+import { refusedUnsigned, TransferQuote, useTransferReview } from "./TransferQuote.js";
 
 type Props = { overview: WalletOverview; refresh: () => void };
 /** A check that failed is made again by itself, a few times and ever later. */
@@ -24,10 +25,9 @@ export function UsdcCredits({ overview, refresh }: Props) {
   const [load, reload] = useState(0);
   const [again, lookAgain] = useState(0);
   const [reading, setReading] = useState(true);
-  const [quote, setQuote] = useState<CreditQuote>();
-  const [outcome, setOutcome] = useState<PaymentOutcome>();
-  const [uncertain, setUncertain] = useState(false);
-  const sending = useRef(false);
+  const transfer = useTransferReview<CreditQuote>("collect");
+  const { quote, outcome, open, offer: setQuote } = transfer;
+  const uncertain = open && !open.waiting && !outcome;
   const action = useAction(() => {});
   const main = overview.main.address;
   const name = (row: UsdcCredit) => row.recipient === main ? "Your main balance"
@@ -55,33 +55,31 @@ export function UsdcCredits({ overview, refresh }: Props) {
       if (!name(row) || !matchesCreditQuote(row, next, main, overview.network))
         throw new Error("The quote does not match this credit. Check USDC credits again.");
       setQuote(next);
-      setOutcome(undefined);
     });
   }
 
   function receipt(result: PaymentOutcome) {
-    if (!quote || !matchesCollection(quote, result, outcome?.signature))
-      throw new Error("Market could not verify this receipt.");
-    setOutcome(result);
-    setUncertain(false);
+    if (!quote || !transfer.receive(result)) return;
     if (result.state === "confirmed") setRows(current => current.filter(row => !sameCredit(row, quote)));
     refresh();
   }
 
   function confirm(id: string) {
-    if (sending.current || !quote || outcome || uncertain || id !== quote.id) return;
-    sending.current = true;
+    if (!transfer.begin(id)) return;
     void action.run(async () => {
       try {
-        receipt(await marketCall("wallet.confirmTransfer", { id }));
+        await followOperation("wallet.confirmTransfer", id, "Collect USDC", async () => {
+          const outcome = await marketCall("wallet.confirmTransfer", { id });
+          receipt(outcome);
+          return outcome;
+        }, signature => transfer.receive({ id, signature, state: "pending" }, signature));
       } catch (cause) {
-        if (cause instanceof MarketError && ["PRICE_CHANGED", "NOT_ENOUGH_MONEY", "BAD_REQUEST"].includes(cause.code)) {
-          setQuote(undefined);
+        transfer.unanswered();
+        if (refusedUnsigned(cause)) {
+          transfer.unsigned();
           throw collectionError(cause);
         }
-        // A dropped reply is not a refusal. Keep this operation visible and read its receipt only.
-        setUncertain(true);
-      } finally { sending.current = false; }
+      }
     });
   }
 
@@ -115,22 +113,10 @@ export function UsdcCredits({ overview, refresh }: Props) {
       {(!quote || !sameCredit(row, quote) || outcome?.state === "failed") &&
         <button type="button" className="market-button" disabled={busy || !name(row)} onClick={() => review(row)}>Collect</button>}
     </div>)}
-    {quote && (uncertain
-      ? <div role="status">
-          <p>Collection may have been sent. Check the receipt before trying again.</p>
-          <p>Operation {quote.id}</p>
-          <button type="button" className="market-button" disabled={action.busy} onClick={() => void action.run(async () => {
-            const result = await marketCall("wallet.operationOutcome", { id: quote.id });
-            if (result) receipt(result);
-            else {
-              setUncertain(false);
-              setQuote(undefined);
-              throw new Error("No signed receipt was found. Check USDC credits again.");
-            }
-          })}>Check status</button>
-        </div>
-      : <CollectionCard key={quote.id} quote={quote} agentName={name(quote)} outcome={outcome}
-          onChecked={receipt} onConfirm={action.busy ? undefined : confirm} onCancel={() => setQuote(undefined)} />)}
+    {quote && <CollectionCard key={quote.id} quote={quote} agentName={name(quote)} outcome={outcome}
+      onChecked={receipt} checking={!!open} onMissing={uncertain ? transfer.unsigned : undefined}
+      onConfirm={action.busy || open ? undefined : confirm} onCancel={() => setQuote(undefined)} />}
+    {transfer.missing && !action.error && <p role="alert">No signed receipt was found. Check USDC credits again.</p>}
     <ActionError error={action.error} detail={action.detail} />
   </section>;
 }
@@ -139,6 +125,6 @@ function CollectionCard({ onCancel, ...props }: React.ComponentProps<typeof Tran
   const now = useNow(5_000);
   return <>
     <TransferQuote {...props} now={now} />
-    {!props.outcome && <button type="button" className="market-link" disabled={!props.onConfirm} onClick={onCancel}>Cancel collection</button>}
+    {!props.outcome && !props.checking && <button type="button" className="market-link" disabled={!props.onConfirm} onClick={onCancel}>Cancel collection</button>}
   </>;
 }

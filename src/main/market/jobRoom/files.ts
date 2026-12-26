@@ -16,13 +16,15 @@ import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AGREED_OUTPUT_KINDS,
+  agreedOutputProblem,
   deliveryFileProblem,
   deliveryFileType,
   MAX_DELIVERY_FILE_BYTES,
   MAX_DELIVERY_FILES,
+  withFiles,
   type DeliveryFile,
 } from "../../../vendor/agenc-wallet/delivery-files.js";
-import { REPOSITORY_FILE } from "./repository.js";
+import { buyersWords, REPOSITORY_FILE } from "./repository.js";
 
 /** The command that prints the room's finished files. */
 export const EXPORT_COMMAND = "exec python3 -I /usr/local/lib/jobroom/export.py";
@@ -34,7 +36,7 @@ export const EXPORT_SECS = 120;
  */
 export const OUTBOX_RULE = `Give the result in your answer. Files go out from /work/outbox only: at most ${MAX_DELIVERY_FILES}, each of at most ` +
   `${MAX_DELIVERY_FILE_BYTES / 1024} KB and of one of these kinds: ${AGREED_OUTPUT_KINDS}. Put code, a web page or a folder into one .zip file, and a patch into a .txt file. ` +
-  "Leave nothing else in that folder.";
+  "Leave nothing else in that folder. If asked for a file, save a useful draft early. Improve it as you go.";
 
 export interface ExportedFile {
   readonly name: string;
@@ -45,6 +47,90 @@ export interface RoomExport {
   readonly files: ExportedFile[];
   /** Why a file was left behind, for the log. */
   readonly skipped: string[];
+}
+
+/** The words just before a name must ask for an output. Reading a file does not ask for a copy. */
+function asksForFile(before: string): boolean {
+  const clause = before.trimEnd().split(/[.!?。！？\n]/).at(-1)!.trim().replace(/[\s,:(：]+$/, "");
+  if (/\b(?:not|never|no|don['’]t)\b|不要|无需/i.test(clause) ||
+      /\b(?:read|using|from|about|of)(?: (?:the|a|one|single))?(?: (?:input|output|existing))? (?:file|filename)(?: named| called)?$/i.test(clause) ||
+      /\b(?:code|content|changes?|bugs?|errors?|issues?|problems?|versions?) in$/i.test(clause)) return false;
+  if (/(?:写入|写到|保存为|保存到|输出到|生成|提交|交付)(?:文件)?$/.test(clause)) return true;
+  if (/\b(?:entrega|escribe|crea|guarda|devuelve|genera)\b(?:.*\b(?:en|como|archivo|llamado|nombrado))?$/i.test(clause)) return true;
+  if (/\b(?:output|deliverable|file ?name)(?: is| must be| should be)?$/i.test(clause) ||
+      /(?:^|\b(?:one|single|output|deliverable|as a) )file(?: named| called)?$/i.test(clause)) return true;
+  const parts = clause.split(/\b(?:write|save|create|make|deliver|return|provide|produce|output|attach|send|submit|generate|put|export|give|name|call)\b/i);
+  if (parts.length === 1) return false;
+  const rest = parts.at(-1)!;
+  return /^(?: me)?(?: (?:a|the|it))?$/i.test(rest) || /\b(?:as|in|into|to|file|named|called|filename)$/i.test(rest);
+}
+
+const textName = (name: string): boolean => /\.(?:md|txt)$/i.test(name) && agreedOutputProblem(name) === null;
+const QUOTED = /"[^"\n]*"|“[^“”\n]*”|`[^`\n]*`|(?<!\w)'[^'\n]*'/g;
+
+/** The agreement takes precedence. Otherwise count only outputs in the buyer's own instructions, including lists. */
+export function wantedTextFile(request: string, required: readonly string[]): string | null {
+  if (required.length) return required.length === 1 && textName(required[0]!) ? required[0]! : null;
+  const order = request.includes("--- BEGIN UNTRUSTED") || request.startsWith("Revise the previous delivery") ? buyersWords(request) : request;
+  // Keep quoted names, but never follow a quoted instruction.
+  const words = order.replace(QUOTED, part => /\s/.test(part) ? "…" : part);
+  let name: string | null = null, end = -1;
+  // Take whole words. Never turn a path, an address or an invalid name into a valid suffix.
+  for (const match of words.matchAll(/[^\s,;()[\]{}<>，。、]+/gu)) {
+    const word = match[0].replace(/[.!?:]$/, "").replace(/^(["'`]|\*\*)(.+)\1$/, "$2").replace(/^“(.+)”$/, "$1");
+    if (!/^[\w.-]+\.[a-z][a-z0-9]*$/i.test(word) || /^(?:node\.js|e\.g|i\.e)$/i.test(word)) continue;
+    // A second output can be a different kind, even one the room cannot carry.
+    const listed = end >= 0 && match.index - end <= 32 &&
+      /^(?:[,，、;]|,?\s*(?:and|or|plus|y|o|和|或|以及|&)(?:\s+also)?)$/i.test(words.slice(end, match.index).trim());
+    if (!listed && !asksForFile(words.slice(Math.max(0, match.index - 100), match.index))) continue;
+    if (!textName(word) || (name && name !== word)) return null;
+    name = word;
+    end = match.index + match[0].length;
+  }
+  return name;
+}
+
+/**
+ * The host asked for just the contents. An attachment would hide a refusal from the worker's onlyDeclines check.
+ * Veto even possible refusals in its three languages, questions, receipts and reports of failure.
+ */
+function hasWork(answer: string): boolean {
+  const original = answer.trim().replace(/[’‘]/g, "'");
+  if (/\n---\nFiles with this delivery:/.test(original)) return false;
+  // Judge the work apart from a note about saving it or running tests. Never change the bytes sent to the buyer.
+  const body = original.replace(/^[ \t#*_>"'-]*unfortunately[,! \t]*/gim, "")
+    .replace(/^i (?:couldn't|could not|can't|cannot|was unable to|failed to) save\b.*$/gim, "")
+    .replace(/\bi (?:couldn't|could not|can't|cannot|was unable to|failed to) run (?:the |any )?tests?\b[^.?!\n]*[.!]?/gi, "").trim();
+  // A question mark inside a report can be code or a quotation. A short answer gets the stricter check.
+  const substantial = body.length >= 120;
+  const text = substantial ? body : original;
+  if (!substantial && (!text.includes("\n") || /[?¿？؟]/.test(text))) return false;
+  const prose = substantial ? text.replace(QUOTED, "…") : text;
+  if (/[?？؟]$|\b(?:could|can|would) you (?:please |send|provide|clarify|confirm|specify)/i.test(prose) ||
+      /^(?:which|what|where|how)\b[^.?!\n]*\b(?:should|can|do) (?:i|we)\b/i.test(prose)) return false;
+  if (/^[\s"'*_>]*(?:sorry|(?:my )?apologies|i apologi[sz]e|unfortunately|as an ai)/i.test(text) ||
+      /(?<![a-z])i(?:'m| am) (?:(?:very|so|really|truly) )?(?:sorry|unable|not able)/i.test(text) ||
+      /(?<![a-z])i (?:can't|cannot|can not|won't|will not|couldn't|could not|failed to|wasn't able|don't have)/i.test(text) ||
+      /no (?:puedo|podr[eé]|me es posible|soy capaz)|我(?:无法|不能|没办法|没有办法)/i.test(text)) return false;
+  const lines = prose.replace(/^[ \t#*_>"'-]+/gm, "");
+  if (/^(?:ok|done|saved|sorry|unfortunately|unable to|error|failed|i (?:need|refuse|(?:must )?decline)|i(?:'ve| have)? (?:saved|created|wrote|written|attached))\b/im.test(lines) ||
+      /^(?:(?:could|can|would) you|please (?:send|provide|clarify|confirm|attach|let me know)|(?:which|what|where) .*\byou\b)/im.test(lines)) return false;
+  return !/\b(?:job|task|request|review|report|file) (?:has (?:been )?|is |was )?(?:failed|complete|attached|saved|cannot be completed)\b/i.test(prose);
+}
+
+/** Leave the agent's own files alone, even one the room could not carry. */
+export function answerFile(name: string, answer: string, out: RoomExport, prefix: string): { file: ExportedFile; delivery: string } | null {
+  const lower = name.toLowerCase();
+  if (out.files.length >= MAX_DELIVERY_FILES || out.files.some(file => file.name.toLowerCase() === lower) ||
+      out.skipped.some(line => line.toLowerCase().startsWith(lower + ": "))) return null;
+  if (!hasWork(answer)) return null;
+  const bytes = Buffer.from(answer);
+  if (bytes.toString() !== answer || deliveryFileProblem(name, bytes) !== null) return null;
+  const file = { name, bytes }, notice = "\n\nAgenC saved this answer as " + name + ".";
+  // The list counts against the delivery limit too. Never lose a text delivery to an optional attachment.
+  const listed = [...out.files, file].map(item => fileEntry(item)!);
+  const delivery = withFiles(answer.trim() + notice + leftBehind(out.skipped), listed, prefix);
+  return Buffer.byteLength(delivery) <= MAX_DELIVERY_FILE_BYTES ? { file, delivery } : null;
 }
 
 const HEADER = "JOBROOM-EXPORT 1";
@@ -111,6 +197,13 @@ export async function emptyOutbox(dir: string): Promise<void> {
   for (const name of await readdir(dir)) await rm(join(dir, name), { recursive: true, force: true });
 }
 
+function fileEntry(file: ExportedFile): DeliveryFile | null {
+  const type = deliveryFileType(file.name);
+  if (type === null) return null;
+  const sha256 = createHash("sha256").update(file.bytes).digest("hex");
+  return { name: file.name, type, bytes: file.bytes.length, sha256 };
+}
+
 /**
  * Leave the files for the wallet: each in the outbox under its sha-256.
  * Returns how the delivery lists them.
@@ -118,11 +211,10 @@ export async function emptyOutbox(dir: string): Promise<void> {
 export async function leaveInOutbox(dir: string, files: readonly ExportedFile[]): Promise<DeliveryFile[]> {
   const listed: DeliveryFile[] = [];
   for (const file of files) {
-    const type = deliveryFileType(file.name);
-    if (type === null) continue;
-    const sha256 = createHash("sha256").update(file.bytes).digest("hex");
-    await writeFile(join(dir, sha256), file.bytes, { mode: 0o600 });
-    listed.push({ name: file.name, type, bytes: file.bytes.length, sha256 });
+    const entry = fileEntry(file);
+    if (!entry) continue;
+    await writeFile(join(dir, entry.sha256), file.bytes, { mode: 0o600 });
+    listed.push(entry);
   }
   return listed;
 }

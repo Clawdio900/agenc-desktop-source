@@ -19,7 +19,7 @@ import type {ChildHirePolicy} from "../../../../vendor/agenc-wallet/child-hire.j
  * text and never as anything else.
  */
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useKeptFields, type FormSlot } from "./purchaseJournal.js";
 import { approvalFromMain } from "../../../../shared/market.js";
 import { useFundingScope } from "./reviewMoney.js";
@@ -32,7 +32,7 @@ import { hasNamedFiles } from "./MissingDeliveryFiles.js";
 import { BriefFields, useBriefFields } from "./JobTerms.js";
 import type { AgentView, ApprovalView, JobView, ServiceView, WalletOverview } from "../../../../vendor/agenc-wallet/types.js";
 import { parseDollars, useNow } from "../../market.js";
-import { ActionError, approvalButton, JobQuoteDetails, DollarInput, MarketSelect, add, useAction } from "./parts.js";
+import { ActionError, approvalButton, JobQuoteDetails, DollarInput, MarketSelect, add, useAction, focusOnLoss } from "./parts.js";
 import { ServiceIdentity } from "./ServiceIdentity.js";
 import { defaultHirePayer, hireButtonLabel, hirePayerOptions, postButtonLabel } from "./hireFormWords.js";
 
@@ -63,6 +63,22 @@ interface FormProps {
   readonly confirm: (id: string, revision: string | undefined, press: QuotePress) => Promise<JobView>;
 }
 
+// A saved draft or an edit may arrive after the person went back to search.
+function useRequestFocus(heading: { readonly current: HTMLElement | null }) {
+  const request = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const field = request.current;
+    const now = document.activeElement;
+    if (!field || field.closest("[hidden],[inert]")) return;
+    if (!now || now === document.body || !document.contains(now) ||
+        (now.matches('button[aria-expanded="true"]') && now.closest(".market-service")?.contains(field))) field.focus();
+  }, []);
+  return (node: HTMLTextAreaElement | null) => {
+    request.current = node;
+    return focusOnLoss(heading)(node);
+  };
+}
+
 export function HireForm({ form, main, shown, paused, offline, rpcBusy, confirm, service, inquiries, maxPriceCents, listingAgreement, onListing, onProvider, payers, chatAgentId, onHired, onCancel, refresh }: FormProps & {
   readonly service: ServiceView;
   readonly inquiries?: ReactNode;
@@ -78,6 +94,13 @@ export function HireForm({ form, main, shown, paused, offline, rpcBusy, confirm,
   readonly refresh: () => void;
 }) {
   const waiting = quoteWait(rpcBusy, offline);
+  useEffect(() => {
+    if (shown === false || offline || rpcBusy || !window.agenc?.marketCall) return;
+    // Older wallets simply decline this optional read.
+    void window.agenc.marketCall("wallet.prepareHire", {
+      listing: service.listing, version: service.listingVersion, provider: service.provider,
+    }).catch(() => {});
+  }, [shown, offline, rpcBusy, service.listing, service.listingVersion, service.provider]);
   const saved = form?.saved?.fields;
   const [request, setRequest] = useState(saved?.request ?? "");
   // An agent the person did not pick is never chosen for them (rt16-b 5).
@@ -86,6 +109,8 @@ export function HireForm({ form, main, shown, paused, offline, rpcBusy, confirm,
     : defaultHirePayer(payers, chatAgentId));
   const action = useAction(refresh);
   const requestId = useId();
+  const heading = useRef<HTMLDivElement>(null);
+  const field = useRequestFocus(heading);
   const payer = payers.find((agent) => agent.id === agentId) ?? null;
   // The agents that can pay changed under an open form (inquiry terms name their own buyer): the chosen
   // payer is no longer offered, so take one that is. Without this no quote is read and "Hire" stays off.
@@ -146,7 +171,7 @@ export function HireForm({ form, main, shown, paused, offline, rpcBusy, confirm,
   }
   const asksFor = displayed.inputs.join(", ");
   return (
-    <div className="market-hire-form">
+    <div className="market-hire-form" ref={heading} tabIndex={-1} role="group" aria-label={`Hire ${displayed.name}`}>
       <ServiceDetails service={displayed} inquiries={inquiries} />
       {service.price.mint && <p>Keep a little SOL for fees and rent when you hire with USDC.</p>}
       <ServiceIdentity service={displayed} onProvider={onProvider} />
@@ -154,7 +179,7 @@ export function HireForm({ form, main, shown, paused, offline, rpcBusy, confirm,
       <label className="market-field" htmlFor={requestId}>
         <span>What do you want done?</span>
       </label>
-      <textarea id={requestId} className="market-textarea" autoFocus rows={3} maxLength={2000} value={request} disabled={action.busy}
+      <textarea ref={field} id={requestId} className="market-textarea" rows={3} maxLength={2000} value={request} disabled={action.busy}
         placeholder={
           asksFor.length > 0 && asksFor.length <= 140
             ? `Include: ${asksFor}`
@@ -171,7 +196,7 @@ export function HireForm({ form, main, shown, paused, offline, rpcBusy, confirm,
       {(payers.length > 1 || agentId !== chatAgentId) && (
         <label className="market-field market-field-row">
           <span>Paid by</span>
-          <MarketSelect value={agentId} disabled={action.busy} onChange={setAgentId}
+          <MarketSelect ariaLabel="Paid by" value={agentId} disabled={action.busy} onChange={setAgentId}
             options={hirePayerOptions(payers, agentId)} />
         </label>
       )}
@@ -183,13 +208,13 @@ export function HireForm({ form, main, shown, paused, offline, rpcBusy, confirm,
       {!payer ? <p className="market-muted">Choose an agent to get a quote.</p> :
         !request.trim() && <p className="market-muted">Describe the work to get a quote.</p>}
       {quote && !agreed && <p role="alert">Market could not verify the selected terms for this buyer and listing.</p>}
-      <RefreshQuote draft={draft} uncertain={uncertain} busy={blocked} />
+      <RefreshQuote heading={heading} draft={draft} uncertain={uncertain} busy={blocked} />
       {waiting ? <p className="market-muted" role="status">{waiting}</p> : draft.error && <p role="alert">{draft.error}</p>}
       <ActionError error={action.error} detail={action.detail} />
       <div className="market-actions">
-        <button type="button" key={quote?.id} className="market-button market-button-primary market-purchase-decision" disabled={!canHire} onClick={submit}
+        <button ref={focusOnLoss(heading)} type="button" key={quote?.id} className="market-button market-button-primary market-purchase-decision" disabled={!canHire} onClick={submit}
           {...(action.busy || !quote ? { children: hireButtonLabel(undefined, action.busy) } : payment ?? { children: "Cost unavailable" })} />
-        <button type="button" className="market-button" disabled={action.busy} onClick={cancel}>
+        <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={action.busy} onClick={cancel}>
           Cancel
         </button>
       </div>
@@ -198,12 +223,12 @@ export function HireForm({ form, main, shown, paused, offline, rpcBusy, confirm,
 }
 
 /** rt12-a 4: Refresh quote shows whenever the form can be quoted again, not only after a quote expired or failed. */
-export function RefreshQuote({ draft, uncertain, busy }: { readonly draft: { readonly ready: boolean; readonly reading?: boolean; readonly change?: string; readonly refresh: () => void }; readonly uncertain: boolean; readonly busy: boolean }) {
+export function RefreshQuote({ heading, draft, uncertain, busy }: { readonly heading?: { readonly current: HTMLElement | null }; readonly draft: { readonly ready: boolean; readonly reading?: boolean; readonly change?: string; readonly refresh: () => void }; readonly uncertain: boolean; readonly busy: boolean }) {
   if (uncertain || !draft.ready) return null;
-  if (draft.reading) return <p className="market-muted" role="status">Getting the current price.</p>;
+  const message = draft.reading ? "Getting the current price." : draft.change;
   return <>
-    {draft.change && <p className="market-muted" data-market-exact-amount="" role="status">{draft.change}</p>}
-    <button type="button" className="market-button" disabled={busy} onClick={draft.refresh}>Refresh quote</button>
+    <p className={message ? "market-muted" : "market-sr"} data-market-exact-amount="" role="status">{message}</p>
+    {!draft.reading && <button ref={heading && focusOnLoss(heading)} type="button" className="market-button" disabled={busy} onClick={draft.refresh}>Refresh quote</button>}
   </>;
 }
 
@@ -237,6 +262,8 @@ export function PostRequestForm({ form, main, shown, paused, offline, rpcBusy, c
   const [fileNames, setFileNames] = useState(saved?.fileNames ?? "");
   const action = useAction(refresh);
   const requestId = useId();
+  const heading = useRef<HTMLDivElement>(null);
+  const field = useRequestFocus(heading);
   const [usdc, setUsdc] = useState(saved?.usdc ?? false);
   // Keep the selector mounted without enabling a new USDC quote from stale data.
   const offeredUsdc = useRef(usdcEnabled);
@@ -248,6 +275,8 @@ export function PostRequestForm({ form, main, shown, paused, offline, rpcBusy, c
   const [privateInputs, setPrivateInputs] = useState<{ stage: PrivateRequirement; outputs: string }>();
   const [attached, setAttached] = useState(false);
   const unavailableId = useId();
+  const hintId = useId();
+  const fileErrorId = useId();
   const [slots, setSlots] = useState(saved?.slots ?? "1");
   const amount = usdc ? (showUsdc && slots === "1" ? parseUsdc(reward) : null) : rewardCents ? {usdCents:rewardCents} : null;
   const [reputation, setReputation] = useState(saved?.reputation ?? "0");
@@ -274,6 +303,7 @@ export function PostRequestForm({ form, main, shown, paused, offline, rpcBusy, c
     !request.trim() ? "Describe the request to get a quote." :
     !amount && !usdc ? "Enter a positive reward in dollars with up to two decimal places." :
     usdcEnabled && usdc && !reward ? "Enter a reward in USDC." : "";
+  const badReward = !usdc && !amount && !!reward;
   const now = useNow(1000);
   const uncertain = action.code === "NETWORK";
   const locked = shown === false || !!paused || action.busy || uncertain;
@@ -319,14 +349,14 @@ export function PostRequestForm({ form, main, shown, paused, offline, rpcBusy, c
 
   return (
     <>
-    {list && <ReadyToPost list={list} disabled={locked} connectionPaused={!!waiting}
+    {list && <ReadyToPost formHeading={heading} list={list} disabled={locked} connectionPaused={!!waiting}
       canEdit={!attached && !privateInputs && !request && !reward && !form?.saved} />}
-    <div className="market-post" role="group" aria-label="Post a request">
+    <div className="market-post" ref={heading} tabIndex={-1} role="group" aria-label="Post a request">
       <div className="market-hire-form" inert={list?.busy}>
         <label className="market-field" htmlFor={requestId}>
           <span>What do you need?</span>
         </label>
-        <textarea id={requestId} className="market-textarea" autoFocus rows={3} maxLength={4000} value={request} disabled={action.busy}
+        <textarea ref={field} id={requestId} className="market-textarea" rows={3} maxLength={4000} value={request} disabled={action.busy}
           placeholder="Say it the way you would to a person. Whoever takes it cannot ask you anything, so put in every detail."
           onChange={(event) => setRequest(event.target.value)}
           onKeyDown={(event) => {
@@ -341,7 +371,8 @@ export function PostRequestForm({ form, main, shown, paused, offline, rpcBusy, c
             <span>Reward</span>
             <CurrencyChoice enabled={showUsdc} usdc={usdc} disabled={!!waiting || action.busy || slots !== "1"} onChange={next => {setUsdc(next); setReward("");}} />
             {usdc ? <UsdcInput label="Reward in USDC" value={reward} onChange={setReward} disabled={action.busy} />
-              : <DollarInput label="Reward in dollars" value={reward} onChange={setReward} disabled={action.busy} />}
+              : <DollarInput label="Reward in dollars" invalid={badReward}
+                  describedBy={!amount && eligible && !!request.trim() ? hintId : undefined} value={reward} onChange={setReward} disabled={action.busy} />}
           </span>
           <span className="market-field market-field-row">
             <span>Done within</span>
@@ -355,38 +386,38 @@ export function PostRequestForm({ form, main, shown, paused, offline, rpcBusy, c
         <BriefFields fields={brief} busy={action.busy} contest={slots !== "1"} namedFiles={!!outputs && !privateInputs} />
         <label className="market-field">
           <span>Required files</span>
-          <textarea className="market-textarea" aria-label="Required files" aria-invalid={fileProblem ? true : undefined}
+          <textarea className="market-textarea" aria-label="Required files" aria-invalid={fileProblem ? true : undefined} aria-describedby={fileProblem ? fileErrorId : undefined}
             rows={2} maxLength={4000} placeholder="report.csv" value={fileNames} disabled={action.busy} onChange={event => setFileNames(event.target.value)} />
           <small className="market-muted">Use one file name per line. You can list up to 8.</small>
         </label>
-        {fileProblem && <p className="market-error" role="alert">{fileProblem}</p>}
+        {fileProblem && <p id={fileErrorId} className="market-error" role="alert">{fileProblem}</p>}
         {needsPrivateApproval && <p className="market-warn">Approve the private files again after changing the required files.</p>}
         {slots === "1" && <PurchaseFiles brief={request} criteria={brief.params.acceptance} recipient={null} posting
           outputs={fileProblem ? null : outputs} onSelection={setAttached} onStage={stage => setPrivateInputs(stage && { stage, outputs: outputKey })} />}
         {/* Raw marketplace values in an advanced fold (rt9: the reputation range and the abilities code were in the open). */}
         <details className="market-details market-advanced"><summary>Advanced: who may take it</summary>
           <label className="market-field">Lowest reputation a worker needs
-            <input className="market-input" type="number" min="0" max="10000" value={reputation} disabled={action.busy} onChange={event => setReputation(event.target.value)} />
+            <input className="market-input" type="number" min="0" max="10000" value={reputation} aria-invalid={!validReputation || undefined} aria-describedby={!validReputation ? hintId : undefined} disabled={action.busy} onChange={event => setReputation(event.target.value)} />
           </label>
           <p className="market-muted">0 lets anyone take it. The most is 10000.</p>
           <label className="market-field">Abilities a worker needs, as the marketplace's code
-            <input className="market-input" inputMode="numeric" maxLength={20} value={mask} disabled={action.busy} onChange={event => setMask(event.target.value)} />
+            <input className="market-input" inputMode="numeric" maxLength={20} value={mask} aria-invalid={!eligible && validReputation || undefined} aria-describedby={!eligible && validReputation ? hintId : undefined} disabled={action.busy} onChange={event => setMask(event.target.value)} />
           </label>
           <p className="market-muted">Leave it as it is unless you know the marketplace's ability codes.</p>
         </details>
         {quote ? <JobQuoteDetails approval={quote} /> : <p className="market-muted">Anyone can read a request, so leave out anything private.</p>}
-        {hint && <p className="market-muted">{hint}</p>}
+        <p id={hintId} className={hint ? "market-muted" : "market-sr"} role="status">{hint}</p>
         {usdc && !waiting && !usdcEnabled && <p role="alert">USDC is unavailable. Switch to SOL and enter a new reward, or reopen this form when USDC is available.</p>}
         {quote && !matchesReward && <p role="alert">The reward does not match your request. Refresh the quote.</p>}
-        <RefreshQuote draft={draft} uncertain={uncertain} busy={blocked} />
+        <RefreshQuote heading={heading} draft={draft} uncertain={uncertain} busy={blocked} />
         {waiting ? <p className="market-muted" role="status">{waiting}</p> : draft.error && <p role="alert">{draft.error}</p>}
         <ActionError error={action.error} detail={action.detail} />
         <div className="market-actions">
-          <button type="button" key={quote?.id} className="market-button market-button-primary market-purchase-decision" disabled={!canPost} onClick={submit}
+          <button ref={focusOnLoss(heading)} type="button" key={quote?.id} className="market-button market-button-primary market-purchase-decision" disabled={!canPost} onClick={submit}
             {...(action.busy || !quote ? { children: postButtonLabel(undefined, action.busy) } : payment ?? { children: "Cost unavailable" })} />
-          <button type="button" className="market-button" key={"add-" + quote?.id} disabled={!canAdd}
+          <button type="button" ref={focusOnLoss(heading)} className="market-button" key={"add-" + quote?.id} disabled={!canAdd}
             aria-describedby={unavailable ? unavailableId : undefined} onClick={add}>Add to list</button>
-          <button type="button" className="market-button" disabled={action.busy} onClick={cancel}>
+          <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={action.busy} onClick={cancel}>
             Cancel
           </button>
         </div>
@@ -398,6 +429,11 @@ export function PostRequestForm({ form, main, shown, paused, offline, rpcBusy, c
 }
 
 export function MarketHire(props: ServiceBrowserProps) {
-  const browser = { ...props, supportsListingAgreement: true, Hire: HireForm, Post: PostRequestForm };
-  return <ServiceBrowser {...browser} />;
+  // Attaching the wallet keeps the search field. Leaving or replacing it unmounts
+  // the forms and pending checks for that address. Their saved data stays put.
+  const [session, setSession] = useState({ scope: props.walletScope, key: 0 });
+  if (session.scope !== props.walletScope) {
+    setSession({ scope: props.walletScope, key: session.scope === null ? session.key : session.key + 1 });
+  }
+  return <ServiceBrowser key={session.key} {...props} supportsListingAgreement Hire={HireForm} Post={PostRequestForm} />;
 }

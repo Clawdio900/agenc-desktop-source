@@ -20,6 +20,7 @@ import { tabListKeys } from "../../chatKeyboard.js";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 import { AGENC_LIMIT_LINE, REFRESH_SLOWER_LINE, WAITING_FOR_WALLET, type MarketPlaceUse, type WaitingDecision } from "../../../../shared/market.js";
 import { whenWords } from "./plainWords.js";
+import { SENT, submission } from "../../marketSubmissions.js";
 import { balancesBusy, decideOfferAsk, marketCall, marketMessage, useMarketPanel, type MarketData } from "../../market.js";
 import { MarketHire, useServices } from "./MarketHire.js";
 import { MarketHome, type MarketProject } from "./MarketHome.js";
@@ -28,7 +29,7 @@ import { MarketIcon } from "./MarketIcon.js";
 import { ReviewLimit } from "./JobReview.js";
 import { MarketJobs, isOpenJob } from "./MarketJobs.js";
 import { MarketTicker } from "./MarketTicker.js";
-import { CARD_SETTLE_MS } from "./parts.js";
+import { CARD_SETTLE_MS, MarketStatus, useFocusBack } from "./parts.js";
 import { approvalResult, noteMarketAnswer } from "./chatCardRecords.js";
 import { type KeptMarketPlace, keepMarketNotice, keepMarketPlace, keptMarketNotice, keptMarketPlace, subscribeMarketNotice } from "./openJobsMemory.js";
 import { takeOutcomeWords, type MarketNotice } from "./takeWords.js";
@@ -82,13 +83,30 @@ export function NeedsYou({ data, onDecide, onDecideOffer, onLook, open = () => {
   return <WaitingForYou data={data} onDecide={onDecide} onDecideOffer={onDecideOffer} onLook={onLook} open={open} refresh={refresh} onNotice={onNotice} onHome={onHome} />;
 }
 
-function Ready({ children, selection, data, offline, practice, practiceAvailable, chatAgentId, projects, agentPlaces, onNotice, refresh }: {
+/** An old answer can return a finished job. Approval alone does not confirm publication. */
+function answerWords(job: JobView, approve: boolean): string {
+  if (submission(job)) return SENT;
+  switch (job.status) {
+    case "declined": return "Not approved. Nothing was spent.";
+    case "failed": return "The job did not start. Check Jobs.";
+    case "problem": return "There was a problem. Check Jobs.";
+    case "refunded": return "This job was refunded. Check Jobs.";
+    case "paid": return "This job was already paid. Check Jobs.";
+  }
+  const answer = approve ? "Approved." : "It was approved before.";
+  if (job.status === "starting" || job.publicationVerified === false ||
+      (job.status === "waiting" && !job.publicationVerified)) return answer + " Publication is not confirmed yet. Check Jobs.";
+  return answer + " Follow it under Jobs.";
+}
+
+function Places({ children, selection, data, opening, network, offline, practiceAvailable, chatAgentId, projects, agentPlaces, onNotice, refresh }: {
   readonly children: ReactNode;
   selection?: PublicSelection;
-  readonly data: MarketData;
+  readonly data: MarketData | null;
+  readonly opening: string;
+  readonly network: "mainnet" | "sandbox" | null;
   /** Pause automatic service lookups while the panel has stale data. */
   readonly offline: boolean;
-  readonly practice: boolean;
   /** Whether this build has practice money at all: an installed one has none. */
   readonly practiceAvailable: boolean;
   /** Where each of the person's own coding agents last used Market. */
@@ -108,7 +126,9 @@ function Ready({ children, selection, data, offline, practice, practiceAvailable
   const [wantServices, setWantServices] = useState(false);
   // Read before Hire was opened when the app was idle (warmStart.ts), kept per network, and kept current while Hire is
   // on screen (0.1.23, `useServices`).
-  const search = useServices(wantServices, undefined, data.overview.network, place === "hire", { follow: true, offline });
+  const practice = network === "sandbox";
+  const browse = network === "mainnet" || data !== null;
+  const search = useServices(wantServices && browse, undefined, network ?? undefined, place === "hire", { follow: true, offline });
   const selectQuery = search.setQuery;
   useEffect(()=>{if (selection?.kind === "service") selectQuery(selection.id);},[selection,selectQuery]);
   useEffect(() => {
@@ -116,7 +136,7 @@ function Ready({ children, selection, data, offline, practice, practiceAvailable
   }, [place]);
   // A service's line says what buyers paid it, how they rated it and what was turned down. One of the person's own
   // jobs that ends or is rated changes that record, so the rows on screen are read again where they stand.
-  const ownRecords = [...data.buying, ...data.working]
+  const ownRecords = data && [...data.buying, ...data.working]
     .filter((job) => RECORD_STATUSES.has(job.status))
     .map((job) => `${job.id}:${job.status}:${job.rating ?? ""}`)
     .join(" ");
@@ -125,6 +145,8 @@ function Ready({ children, selection, data, offline, practice, practiceAvailable
   // Only rows on screen are asked (0.1.20 D4): a change seen while Hire is not shown is read when it is.
   const hireShown = place === "hire";
   useEffect(() => {
+    // The first wallet snapshot is the baseline, even if a public search is already in progress.
+    if (recordsSeen.current === null || ownRecords === null) { recordsSeen.current = ownRecords; return; }
     if (recordsSeen.current === ownRecords || !hireShown) return;
     return whenMarketShown(() => {
       recordsSeen.current = ownRecords;
@@ -136,11 +158,8 @@ function Ready({ children, selection, data, offline, practice, practiceAvailable
     async (approvalId: string, approve: boolean) => {
       const { job } = await marketCall("approvals.decide", { approvalId, approve });
       refresh();
-      // The card disappears from Notifications. A stale decision can return
-      // a job answered elsewhere, so report only a confirmed decline.
-      const approved = approvalResult(job);
-      noteMarketAnswer(approvalId, approved);
-      if (!approved) onNotice("Not approved. Nothing was spent.", "submitted");
+      noteMarketAnswer(approvalId, approvalResult(job));
+      onNotice(answerWords(job, approve), "submitted");
     },
     [refresh, onNotice],
   );
@@ -178,18 +197,25 @@ function Ready({ children, selection, data, offline, practice, practiceAvailable
   }, []);
   const visit = useCallback((target: Place) => {
     toTop();
+    // Kept at once. When the host names another network, everything here is built anew, and a click of that moment stays.
+    keepMarketPlace({ place: target, role: keptMarketPlace()?.role ?? "buying" });
     setPlace(target);
   }, [toTop]);
   // The button that asked can be on a tab that is hidden now: the keyboard goes on from the Notifications tab.
-  useEffect(() => followMarketJob(link => {
-    if (link !== "notifications") { openLink(link); return; }
-    visit(link);
-    nav.current?.querySelector<HTMLElement>('[id="market-tab-notifications"]')?.focus({ preventScroll: true });
-  }), [openLink, visit]);
+  useEffect(() => {
+    // Don't consume a link in the temporary tab strip before we know which network to show.
+    if (!network) return;
+    return followMarketJob(link => {
+      if (link !== "notifications") { openLink(link); return; }
+      visit(link);
+      nav.current?.querySelector<HTMLElement>('[id="market-tab-notifications"]')?.focus({ preventScroll: true });
+    });
+  }, [network, openLink, visit]);
   const showHome = useCallback(() => visit("home"), [visit]);
   const { rows, count } = useWaitingRows({ data, refresh, onNotice, onDecide: decide, onDecideOffer: decideOffer,
     onLook: showJob, open: openLink, onHome: showHome });
-  const open = data.buying.filter(isOpenJob).length + data.working.filter(isOpenJob).length;
+  const open = data ? data.buying.filter(isOpenJob).length + data.working.filter(isOpenJob).length : 0;
+  const waiting = <Waiting text={opening} />;
   const places: readonly { readonly id: Place; readonly label: string; readonly count?: number }[] = [
     { id: "home", label: "Home" },
     { id: "hire", label: "Hire" },
@@ -214,32 +240,36 @@ function Ready({ children, selection, data, offline, practice, practiceAvailable
             tabIndex={place === entry.id ? 0 : -1} aria-controls={`market-place-${entry.id}`} onClick={() => visit(entry.id)}>
             <PlaceIcon place={entry.id} />
             <span className="market-nav-label">{entry.label}</span>
-            {entry.count !== undefined && <span className="market-count" aria-live={entry.id === "notifications" ? "polite" : undefined}>
+            {entry.count !== undefined && <span className="market-count">
               {entry.count > 0 ? entry.count : null}
             </span>}
           </button>
         ))}
       </div>
+      {/* What stands inside a tab is only its name. Something new is said beside it. */}
+      <MarketStatus text={count > 0 ? `${count} waiting in Notifications` : ""} />
       {children}
       {/* Keep drafts, opened jobs and approval cards mounted across tab changes. */}
       <div className="market-place" role="tabpanel" id="market-place-home" aria-labelledby="market-tab-home" hidden={place !== "home"}>
-        <MarketHome data={data} practice={practice} practiceAvailable={practiceAvailable} chatAgentId={chatAgentId} projects={projects} places={agentPlaces} fee={search.fee}
-          onWantFee={() => setWantServices(true)} onNotice={onNotice} refresh={refresh} />
+        {data ? <MarketHome data={data} practice={practice} practiceAvailable={practiceAvailable} chatAgentId={chatAgentId} projects={projects} places={agentPlaces} fee={search.fee}
+          onWantFee={() => setWantServices(true)} onNotice={onNotice} refresh={refresh} /> : place === "home" && waiting}
       </div>
       {/* A press or a key in Hire is the person using it: the list goes on keeping current (`HIRE_FOLLOW_MS`). */}
       <div className="market-place" role="tabpanel" id="market-place-hire" aria-labelledby="market-tab-hire" hidden={place !== "hire"}
         onPointerDown={search.attend} onKeyDown={search.attend}>
-        <MarketHire main={data.overview.main} key={data.overview.network + data.overview.main.address} walletScope={data.overview.network + ":" + data.overview.main.address} search={search} agents={data.overview.agents} chatAgentId={chatAgentId} offline={offline} rpcBusy={balancesBusy(data.overview)} usdcEnabled={data.overview.usdcEnabled} postCost={data.overview.postCost ?? null}
-          shown={hireShown} refresh={refresh} onHired={showJob} onJobs={() => { setRole("buying"); visit("jobs"); }} />
+        {browse ? <MarketHire main={data?.overview.main} walletScope={data ? data.overview.network + ":" + data.overview.main.address : null}
+          search={search} agents={data?.overview.agents ?? []} chatAgentId={chatAgentId} offline={offline}
+          rpcBusy={!!data && balancesBusy(data.overview)} usdcEnabled={data?.overview.usdcEnabled} postCost={data?.overview.postCost ?? null}
+          shown={hireShown} refresh={refresh} onHired={showJob} onJobs={() => { setRole("buying"); visit("jobs"); }} /> : hireShown && waiting}
       </div>
       <div className="market-place" role="tabpanel" id="market-place-jobs" aria-labelledby="market-tab-jobs" hidden={place !== "jobs"}
         onClickCapture={tooSoon}>
-        <MarketJobs selectedTask={selection?.kind === "task" ? selection.id : undefined} data={data} role={role} onRole={setRole} focusJobId={focusJobId} onFocused={clearFocus}
-          onFindSomeone={() => visit("hire")} onReview={() => visit("notifications")} refresh={refresh} />
+        {data ? <MarketJobs selectedTask={selection?.kind === "task" ? selection.id : undefined} data={data} role={role} onRole={setRole} focusJobId={place === "jobs" ? focusJobId : null} onFocused={clearFocus}
+          onFindSomeone={() => visit("hire")} onReview={() => visit("notifications")} refresh={refresh} /> : place === "jobs" && waiting}
       </div>
       <div className="market-place" role="tabpanel" id="market-place-notifications" aria-labelledby="market-tab-notifications"
         hidden={place !== "notifications"} tabIndex={rows.length ? undefined : 0}>
-        {rows.length ? <WaitingList rows={rows} /> : (
+        {!data ? place === "notifications" && waiting : rows.length ? <WaitingList rows={rows} /> : (
           <div className="market-inbox-empty">
             <PlaceIcon place="notifications" size={26} />
             <h3>You're all caught up</h3>
@@ -251,11 +281,20 @@ function Ready({ children, selection, data, offline, practice, practiceAvailable
   );
 }
 
-function Notice({ title, children }: { readonly title: string; readonly children?: ReactNode }) {
+function Notice({ title, message, children, quiet }: {
+  readonly title: string;
+  readonly message: string | null;
+  readonly quiet?: boolean;
+  readonly children?: ReactNode;
+}) {
+  // Keep the recovery controls and their own results outside the startup announcement.
+  const text = message ? title + ". " + message : title;
   return (
-    <div className="market-notice" role="status">
+    <div className="market-notice">
       <MarketIcon size={26} />
-      <strong>{title}</strong>
+      {quiet ? <MarketStatus text={text} /> : <span className="market-sr" role="alert">{text}</span>}
+      <strong aria-hidden="true">{title}</strong>
+      <p aria-hidden="true">{message}</p>
       {children}
     </div>
   );
@@ -315,11 +354,20 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
   const limitLine = sendPaused ? pause.message : host.agencLimitReached && !standIn ? AGENC_LIMIT_LINE : null;
   const offline = host.status === "ready" && data !== null && (data.overview.offline || loadError !== null);
   const busy = offline && balancesBusy(data.overview);
+  const changing = switching !== null || host.status === "starting";
+  const keep = useFocusBack(changing);
   const switchTo = (network: "mainnet" | "sandbox"): void => {
     if (network === host.network) return;
     setSwitching(network);
     void setNetwork(network).finally(() => setSwitching(null));
   };
+
+  const panel = host.status === "ready" && switching === null ? data : null;
+  // Until the host names the network, "off" is only the renderer's initial value.
+  // Practice has no public catalog. During a switch the host may still be on the other network.
+  const network = host.status === "off" || switching !== null ? null : host.network;
+  const showPlaces = host.status !== "unavailable" && host.status !== "error" && (panel !== null || loadError === null);
+  const opening = switching === "sandbox" ? "switching to practice money" : switching === "mainnet" ? "leaving practice" : "opening market";
 
   const messages = (
     <>
@@ -355,8 +403,8 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
             Open {jobTitle(job.title)}</button>)}
       </div>}
       {notice !== null && (
-        <div className="market-banner" role="status">
-          <span>{notice.text}</span>
+        <div className="market-banner">
+          <span aria-hidden="true">{notice.text}</span>
           <button type="button" className="market-close" aria-label="Dismiss" onClick={() => keepMarketNotice(null)}>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
               <path d="M3 3l8 8M11 3l-8 8" />
@@ -379,30 +427,30 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
         {/* Practice chosen on a build that cannot run it still needs the way back to real money. */}
         {(host.practiceAvailable || practice) && (
           <div className="market-mode" role="group" aria-label="Which money to use">
-            <button type="button" aria-pressed={!practice} disabled={switching !== null || host.status === "starting"} onClick={() => switchTo("mainnet")}>
+            <button type="button" aria-pressed={!practice} disabled={changing} onClick={event => { if (host.network !== "mainnet") keep(event); switchTo("mainnet"); }}>
               Real money
             </button>
-            <button type="button" aria-pressed={practice} disabled={switching !== null || host.status === "starting"} onClick={() => switchTo("sandbox")}>
+            <button type="button" aria-pressed={practice} disabled={changing} onClick={event => { if (host.network !== "sandbox") keep(event); switchTo("sandbox"); }}>
               Practice
             </button>
           </div>
         )}
       </header>
-      {(host.status !== "ready" || !data) && messages}
-      {host.status === "ready" && data !== null ? (
+      {/* A line that comes with its words is often not read out. This one is always there, and only its words change. */}
+      <MarketStatus text={notice?.text} event={notice} />
+      {!showPlaces && messages}
+      {showPlaces ? (
         <ReviewLimit.Provider value={!standIn && (host.agencLimitReached === true || host.refreshesSlower === true)}>
-          <Ready selection={selection} key={host.network} data={data} offline={offline} practice={practice} practiceAvailable={host.practiceAvailable} chatAgentId={host.agentId} projects={projects} agentPlaces={host.places ?? NO_PLACES}
+          <Places selection={selection} key={host.network} data={panel} opening={opening} network={network}
+            offline={offline} practiceAvailable={host.practiceAvailable} chatAgentId={host.agentId} projects={projects} agentPlaces={host.places ?? NO_PLACES}
             onNotice={keepMarketNotice} refresh={refresh}>
             {messages}
-          </Ready>
+          </Places>
         </ReviewLimit.Provider>
       ) : host.status === "unavailable" ? (
-        <Notice title="Market is not available here">
-          <p>{host.message && marketMessage(host.message)}</p>
-        </Notice>
+        <Notice quiet title="Market is not available here" message={host.message && marketMessage(host.message)} />
       ) : host.status === "error" ? (
-        <Notice title="Market could not start">
-          <p>{host.message && marketMessage(host.message)}</p>
+        <Notice title="Market could not start" message={host.message && marketMessage(host.message)}>
           {host.locked ? (
             <LockedMoney locked={host.locked} retry={() => void retry()} onNotice={keepMarketNotice} refresh={refresh} />
           ) : (
@@ -412,15 +460,12 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
           )}
         </Notice>
       ) : loadError !== null ? (
-        <Notice title="Market did not answer">
-          <p>{marketMessage(loadError)}</p>
+        <Notice title="Market did not answer" message={marketMessage(loadError)}>
           <button type="button" className="market-button market-button-primary" onClick={refresh}>
             Try again
           </button>
         </Notice>
-      ) : (
-        <Waiting text={switching === "sandbox" ? "switching to practice money" : switching === "mainnet" ? "switching to real money" : "opening market"} />
-      )}
+      ) : null}
     </div>
   );
 }

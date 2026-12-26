@@ -1,5 +1,6 @@
 import { MAX_DELIVERY_FILE_BYTES, withFiles } from "../../../../vendor/agenc-wallet/delivery-files.js";
 import {
+  answerFile,
   emptyOutbox,
   EXPORT_COMMAND,
   EXPORT_SECS,
@@ -9,6 +10,7 @@ import {
   logLeftBehind,
   OUTBOX_RULE,
   outputRepairs,
+  wantedTextFile,
 } from "../files.js";
 import type { JobOptions, JobOutcome } from "../job.js";
 import { modelRequestFailure, roomChannelFailure, ROOM_TOO_SMALL } from "../../jobFailure.js";
@@ -63,6 +65,7 @@ export async function runRoomAgent(
   // the job's money pays for.
   const code = options.repository, reads = id !== "claude-code" ? ROOM_HOLDS : code ? readingNote(id, choice ?? startingModels[id], options.payCents) : "";
   const rule = [options.outboxDir && options.filesPrefix ? OUTBOX_RULE : "", reads].filter(Boolean).join(" ");
+  const wanted = options.outboxDir && options.filesPrefix ? wantedTextFile(options.request, options.outputAgreement?.requiredFiles ?? []) : null;
   const request = options.request + (code ? repositoryNote(code, "/inbox") + (rule && " " + rule) : rule && "\n\nFrom AgenC, about this job: " + rule);
   // From version 6 on Claude Code's image names no model and no size: it asks for both, and for the job, when it starts.
   const large = id === "claude-code" && assets.version >= 6;
@@ -87,7 +90,7 @@ export async function runRoomAgent(
     if (options.outboxDir) await emptyOutbox(options.outboxDir);
     const limits = {
       large, log: options.log,
-      requiresFile: !!options.outputAgreement && (!options.outputAgreement.allowTextOnly || options.outputAgreement.requiredFiles.length > 0),
+      requiresFile: !!wanted || !!options.outputAgreement && (!options.outputAgreement.allowTextOnly || options.outputAgreement.requiredFiles.length > 0),
       firstPrompt: request, deadline, recordUsage, meter: recordUsage.meter, current: options.roomAgent?.current, onLoginRefused: options.roomAgent?.onLoginRefused,
       ...(choice && { choice }), ...(isPlanModel(choice?.model.id) && { model: choice.model.id }),
     };
@@ -171,7 +174,7 @@ export async function runRoomAgent(
       return refuse("The job ended without a usable answer.");
     const costUsd = proxy.costUsd();
     // The export boots without the model device. Keep the deadline for the export too.
-    let files: Awaited<ReturnType<typeof leaveInOutbox>> = [], behind: readonly string[] = [];
+    let files: Awaited<ReturnType<typeof leaveInOutbox>> = [], behind: readonly string[] = [], savedDelivery: string | undefined;
     if (options.outboxDir && options.filesPrefix) {
       const out = await runInRoom(
         room,
@@ -181,9 +184,15 @@ export async function runRoomAgent(
         stop.signal,
         acp || codex ? "acp-export" : false,
       );
-      const parsed = out.failure || out.truncated || out.exitCode !== 0 ? null : readExport(out.output);
+      const parsed = out.failure || out.timedOut || stop.signal.aborted || out.truncated || out.exitCode !== 0 ? null : readExport(out.output);
+      if (!parsed) return refuse("The room could not verify the promised files.");
+      const saved = wanted && proxy.isFileAnswer(answer) ? answerFile(wanted, answer, parsed, options.filesPrefix) : null;
+      if (saved) {
+        parsed.files.push(saved.file);
+        savedDelivery = saved.delivery;
+      }
       // Every promised file has to be there. What else the agent left and no delivery carries is named to the buyer instead.
-      if (!parsed || (options.outputAgreement && outputRepairs({ files: parsed.files, skipped: [] }, options.outputAgreement).length))
+      if (options.outputAgreement && outputRepairs({ files: parsed.files, skipped: [] }, options.outputAgreement).length)
         return refuse("The room could not verify the promised files.");
       behind = parsed.skipped;
       logLeftBehind(behind, options.log);
@@ -194,7 +203,7 @@ export async function runRoomAgent(
     ) {
       return refuse("This job needs file delivery.");
     }
-    const delivery = withFiles(answer.trim() + leftBehind(behind), files, options.filesPrefix ?? "");
+    const delivery = savedDelivery ?? withFiles(answer.trim() + leftBehind(behind), files, options.filesPrefix ?? "");
     if (stop.signal.aborted || Buffer.byteLength(delivery) > MAX_DELIVERY_FILE_BYTES)
       return refuse("The job could not deliver its answer.");
     return { ok: true, answer: delivery, costUsd, files: files.length, commands, pictures: 0 };

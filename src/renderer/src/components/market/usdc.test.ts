@@ -422,6 +422,31 @@ describe("Market Home balance", () => {
     return { view, overview, quote, wallet, press, enter, openUsdc };
   }
 
+  it.each(["withdraw", "fund", "reclaim"])("keeps the %s controls on the same transfer until settlement", async kind => {
+    let settle!: (result: unknown) => void;
+    const answer = new Promise<unknown>(resolve => { settle = resolve; });
+    const { view, press, enter, openUsdc } = await mountHome(balances("24130001", "28410000"), () => answer);
+    await openUsdc(kind === "withdraw");
+    if (kind === "withdraw") await press("Send everything");
+    else if (kind === "reclaim") await press("Take it all back");
+    else await enter('input[aria-label="Amount to give in USDC"]', "1");
+    await press("Review exact transfer");
+    await press("Confirm transfer");
+    if (kind === "withdraw") {
+      expect(view.querySelector(".market-sheet")?.querySelector(".market-close")).toBeNull();
+      await press("Go back");
+      await press("Add money");
+      await press("Send money out");
+    } else {
+      const field = view.querySelector('input[aria-label="Amount to ' + (kind === "fund" ? "give" : "take back") + ' in USDC"]');
+      expect(field?.hasAttribute("disabled")).toBe(true);
+      await press("Done");
+    }
+    expect(view.textContent).toContain("Operation q");
+    await act(async () => settle({ ok: true, result: { id: "q", signature: "receipt", state: "failed" } }));
+    expect(view.textContent).toContain("Transfer failed.");
+  });
+
   it("quotes a USDC credit on Home and waits for approval, including after a refusal or failure", async () => {
     const recipient = "B".repeat(43);
     const task = "C".repeat(43);
@@ -490,7 +515,8 @@ describe("Market Home balance", () => {
     await press("Collect");
     await press("Confirm collection");
     expect(view.textContent).toContain("may have been sent");
-    expect(view.textContent).not.toContain("Confirm collection");
+    expect(view.textContent).toContain("Review collection");
+    expect(view.textContent).not.toMatch(/Confirm collection|Cancel collection|Nothing moved/);
     await press("Check status");
     expect(api).toHaveBeenLastCalledWith("wallet.operationOutcome", { id: "q" });
     expect(view.textContent).toContain("awaiting confirmation");

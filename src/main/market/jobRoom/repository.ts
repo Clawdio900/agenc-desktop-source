@@ -45,7 +45,7 @@ const ORDER = "--- BEGIN UNTRUSTED JOB SPEC ---\n", ORDER_END = "\n--- END UNTRU
  * A correction that the seller asks for has no such lines around it: it is one line of the worker's and then JSON, with the
  * order as its `brief` (`runCorrection` there).
  */
-function buyersWords(request: string): string {
+export function buyersWords(request: string): string {
   const start = request.lastIndexOf(ORDER), end = request.indexOf(ORDER_END, start);
   if (start >= 0 && end < 0) return "";
   try {

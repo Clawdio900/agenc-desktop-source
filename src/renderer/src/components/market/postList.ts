@@ -1,4 +1,5 @@
 import type { ApprovalView, JobView } from "../../../../vendor/agenc-wallet/types.js";
+import { acknowledged, MissingAnswer, waitForAnswer } from "../../marketSubmissions.js";
 import { MarketError, marketCall } from "../../market.js";
 import { editBook, type PurchaseBook, type SavedForm } from "./marketDraftStore.js";
 import type { QuotePress } from "./panelQuote.js";
@@ -18,13 +19,26 @@ export interface PreparedPost extends SavedForm {
   /** Keep just the identifiers to reject a reused quote, never its authority to spend. */
   last: Purchase;
   posted?: boolean;
+  sent?: boolean;
   problem?: string;
 }
+
+type Receipt = Purchase & { revision: string };
 
 export interface SavedPosts {
   rows: PreparedPost[];
   /** A reservation outlives the 30-day text. Only a matching answer can clear it. */
-  pending?: Purchase & { revision: string };
+  pending?: Receipt & { more?: Receipt[] };
+}
+
+export function reserved(pending: SavedPosts["pending"], revision?: string) {
+  return !!pending && (pending.revision === revision || !!pending.more?.some(item => item.revision === revision));
+}
+
+function reserve(list: SavedPosts, receipts: Receipt[]) {
+  const [next, ...more] = receipts;
+  if (next) list.pending = { id: next.id, jobId: next.jobId, revision: next.revision, ...(more.length && { more }) };
+  else delete list.pending;
 }
 
 const STALE = "The list changed in another window. Check it again.";
@@ -81,7 +95,7 @@ export function editPost(scope: string, shown: SavedPosts, index: number) {
   return update(scope, shown, (book, list) => {
     if (book.pending || book.drafts.post) throw new ListError("Add or cancel the open request first.");
     const row = list.rows[index];
-    if (!row || row.posted || list.pending?.revision === row.revision) throw new ListError(STALE);
+    if (!row || row.posted || reserved(list.pending, row.revision)) throw new ListError(STALE);
     book.drafts.post = { revision: crypto.randomUUID(), at: Date.now(), fields: row.fields };
     list.rows.splice(index, 1);
   });
@@ -89,7 +103,7 @@ export function editPost(scope: string, shown: SavedPosts, index: number) {
 
 export function removePost(scope: string, shown: SavedPosts, index: number) {
   return update(scope, shown, (_book, list) => {
-    if (list.pending?.revision === list.rows[index]?.revision) throw new ListError(UNCERTAIN);
+    if (reserved(list.pending, list.rows[index]?.revision)) throw new ListError(UNCERTAIN);
     list.rows.splice(index, 1);
   });
 }
@@ -114,7 +128,7 @@ export function keepPost(scope: string, shown: SavedPosts) {
     const draft = row && { revision: row.revision, fields: row.fields, at: row.at };
     (book.checks ??= []).push({ id: held.id, jobId: held.jobId, slot: "post", at: Date.now(), draft });
     list.rows = list.rows.filter(item => item !== row);
-    delete list.pending;
+    reserve(list, list.pending?.more ?? []);
   }));
 }
 
@@ -124,13 +138,14 @@ export function keepPost(scope: string, shown: SavedPosts) {
  */
 export function takePosted(scope: string) {
   return exclusive(scope, async () => {
-    let posted = 0;
+    let posted = 0, sent = false;
     const { list } = await update(scope, undefined, (_book, saved) => {
       const left = saved.rows.filter(row => !row.posted);
       posted = saved.rows.length - left.length;
+      sent = saved.rows.some(row => row.posted && row.sent);
       saved.rows = left;
     });
-    return { list, posted };
+    return { list, posted, ...(sent ? { sent: true } : {}) };
   });
 }
 
@@ -147,8 +162,8 @@ function confirmed(job: JobView) {
 
 /** Recovery is read-only at the wallet. A missing or still pending answer
  * cannot prove that a decision did not leave the previous window. */
-export function checkPost(scope: string, shown: SavedPosts) {
-  return exclusive(scope, async () => {
+export function checkPost(scope: string, shown: SavedPosts, onLate?: Progress) {
+  const check = async () => {
     const pending = shown.pending;
     if (!pending) throw new ListError(STALE);
     const result = await marketCall("approvals.outcome", { approvalId: pending.id }).catch(() => null);
@@ -174,9 +189,19 @@ export function checkPost(scope: string, shown: SavedPosts) {
           result.job.status === "declined" && !result.job.publicationVerified) {
         if (row) row.problem = "This request was not approved.";
       } else throw new ListError(UNCERTAIN);
-      delete list.pending;
+      reserve(list, list.pending?.more ?? []);
     });
     return { list: saved.list, approved };
+  };
+  return exclusive(scope, async () => {
+    const answer = check();
+    try { return await waitForAnswer(answer); }
+    catch (error) {
+      if (!(error instanceof MissingAnswer)) throw error;
+      // The transaction still checks the displayed list and purchase ID.
+      void answer.then(result => onLate?.(result.list)).catch(() => {});
+      throw new ListError(UNCERTAIN);
+    }
   });
 }
 
@@ -208,7 +233,7 @@ function batchQuoteReader(current: () => boolean, status: (text: string) => void
     const params = { ...postParams(row.fields), idempotencyKey: crypto.randomUUID() };
     for (let delay = 15_000; ; delay *= 2) {
       try {
-        return await marketCall("wallet.quotePost", params);
+        return await waitForAnswer(marketCall("wallet.quotePost", params));
       } catch (error) {
         if (!temporaryQuoteFailure(error) || delay > 30_000 || delay > remaining) throw error;
         if (!current()) throw new ListError(STOPPED);
@@ -257,7 +282,7 @@ async function prepare(scope: string, rows: PreparedPost[], current: () => boole
   }
   const need = totals(next.filter(row => !row.posted));
   if (!current()) throw new ListError(STOPPED);
-  const balance = await marketCall("overview", { fresh: true }).catch(() => null);
+  const balance = await waitForAnswer(marketCall("overview", { fresh: true })).catch(() => null);
   const issue = balance ? balanceProblem(scope, balance, need) : "Market could not check the balance.";
   if (issue) problem = issue;
   if ([...quotes.values()].some(q => !usable(q))) problem = EXPIRED;
@@ -265,6 +290,23 @@ async function prepare(scope: string, rows: PreparedPost[], current: () => boole
 }
 
 type Progress = (list: SavedPosts, posting?: string) => void;
+
+// A timeout frees the lock, not the purchase. Match all three identifiers
+// inside the transaction, even if another window has since checked a row.
+async function latePost(scope: string, receipt: Receipt, answer: Promise<unknown>, progress: Progress) {
+  const { job } = await answer as { job?: JobView };
+  const saved = await update(scope, undefined, (_book, list) => {
+    const held = list.pending;
+    const pending = held ? [held, ...held.more ?? []] : [];
+    const row = list.rows.find(item => item.revision === receipt.revision);
+    if (!pending.some(item => item.id === receipt.id && item.jobId === receipt.jobId && item.revision === receipt.revision)
+      || !row || row.last.id !== receipt.id || row.last.jobId !== receipt.jobId ||
+      !matches(receipt, row, job) || !confirmed(job)) throw new ListError(STALE);
+    row.posted = true;
+    reserve(list, pending.filter(item => item.id !== receipt.id));
+  });
+  progress(saved.list);
+}
 
 export function postAll(scope: string, shown: SavedPosts, current: () => boolean, progress: Progress,
   status: (text: string) => void) {
@@ -291,55 +333,84 @@ export function postAll(scope: string, shown: SavedPosts, current: () => boolean
     // both remaining currency totals. Refunds never fund the next request.
     const left = totals(shown.rows.filter(row => !row.posted));
     let first = true;
-    for (let index = 0; index < rows.length; index++) {
+    for (let index = 0; index < rows.length;) {
       const row = rows[index]!;
-      if (row.posted) continue;
+      if (row.posted) { index++; continue; }
       const q = quotes.get(row.revision)!;
-      const cost = row.cost;
-      if (costsMore(cost, shown.rows[index]!.cost) || BigInt(cost.sol) > left.sol || BigInt(cost.usdc) > left.usdc)
-        throw new ListError(PRICE);
+      // An older wallet cannot hold balances across outstanding signatures.
+      // Let the first posting record land before repricing the rest.
+      const width = (q as ApprovalView & { parallelPosts?: number }).parallelPosts;
+      const wait = !!(first && q.firstRecordRent && rows.slice(index + 1).some(post => !post.posted));
+      const count = !wait && (width === 2 || width === 3) ? width : 1;
+      const batch: PreparedPost[] = [];
+      while (index < rows.length && batch.length < count) {
+        const at = index++, post = rows[at]!;
+        if (post.posted) continue;
+        const cost = post.cost;
+        if (costsMore(cost, shown.rows[at]!.cost) || BigInt(cost.sol) > left.sol || BigInt(cost.usdc) > left.usdc)
+          throw new ListError(PRICE);
+        left.sol -= BigInt(cost.sol);
+        left.usdc -= BigInt(cost.usdc);
+        batch.push(post);
+      }
       if (!current()) throw new ListError(STOPPED);
-      const purchase = row.last;
+      const receipts = batch.map(post => ({ ...post.last, revision: post.revision }));
       const held = await update(scope, expected, (book, list) => {
         available(book);
-        if (book.checks?.some(check => check.id === purchase.id || check.jobId === purchase.jobId)) throw new ListError(UNCERTAIN);
+        if (book.checks?.some(check => receipts.some(p => check.id === p.id || check.jobId === p.jobId)))
+          throw new ListError(UNCERTAIN);
         list.rows = [...rows];
-        list.pending = { ...purchase, revision: row.revision };
+        reserve(list, receipts);
       });
       progress(held.list, row.revision);
 
-      // The strict commit can outlast the quote. Up to this point it is safe
-      // to release the ID without a wallet answer, since no call has left.
-      let result: PreparedPost | undefined;
-      const expired = expected === shown ? [...quotes.values()].some(quote => !usable(quote)) : !usable(q);
-      if (!current() || expired) {
-        result = { ...row, problem: expired ? EXPIRED : STOPPED };
-      } else {
+      // Every ID is durable before the first call. The commit can outlast
+      // the quotes. Never launch part of a group past its deadline.
+      const expired = (expected === shown ? [...quotes.values()] : batch.map(post => quotes.get(post.revision)!))
+        .some(quote => !usable(quote));
+      let uncertain = UNCERTAIN;
+      const late = new Map<Receipt, Promise<unknown>>();
+      const results = await Promise.all(batch.map(async (post, n): Promise<PreparedPost | undefined> => {
+        if (!current() || expired) return { ...post, problem: expired ? EXPIRED : STOPPED };
+        const purchase = post.last;
         try {
-          const { job } = await marketCall("approvals.decide", { approvalId: purchase.id, approve: true });
-          if (matches(purchase, row, job) && confirmed(job)) result = { ...row, posted: true };
+          const { job } = await marketCall("approvals.decide", { approvalId: purchase.id, approve: true }, wait);
+          // The event matches both IDs. Its preview can omit a long request.
+          if (job?.id === purchase.jobId && acknowledged(job)) return { ...post, posted: true, sent: true };
+          if (matches(purchase, post, job) && confirmed(job)) return { ...post, posted: true };
         } catch (error) {
-          if (error instanceof MarketError && error.code === "NOT_ENOUGH_MONEY" && await hasSavedPurchase(purchase.jobId))
-            return "The balance is too low. Check Notifications and Jobs before posting again.";
+          if (error instanceof MissingAnswer) late.set(receipts[n]!, error.answer);
+          if (error instanceof MarketError && error.code === "NOT_ENOUGH_MONEY" && await waitForAnswer(hasSavedPurchase(purchase.jobId)).catch(() => true)) {
+            uncertain = "The balance is too low. Check Notifications and Jobs before posting again.";
+            return;
+          }
           const reason = refusal(error);
-          if (reason) result = { ...row, problem: reason };
+          if (reason) return { ...post, problem: reason };
         }
-      }
-      if (!result) return UNCERTAIN;
-      // Record this one answer even if another window edited a later row.
-      // Such an edit ends this press before another purchase can start.
+      }));
+      // A late answer may update its own reservation only. Uncertain IDs
+      // remain durable and can be resolved one at a time after a restart.
       const saved = await update(scope, undefined, (_book, list) => {
-        if (list.pending?.id !== purchase.id || list.pending.revision !== row.revision) throw new ListError(STALE);
-        const at = list.rows.findIndex(post => post.revision === row.revision);
-        if (at >= 0) list.rows[at] = result;
-        delete list.pending;
+        if (JSON.stringify(list.pending) !== JSON.stringify(held.list.pending)) throw new ListError(STALE);
+        for (const result of results) {
+          if (!result) continue;
+          const at = list.rows.findIndex(post => post.revision === result.revision);
+          if (at >= 0) list.rows[at] = result;
+          rows[rows.findIndex(post => post.revision === result.revision)] = result;
+        }
+        reserve(list, receipts.filter((_, n) => !results[n]));
       });
       progress(saved.list);
-      rows[index] = result;
+      for (const [receipt, answer] of late) {
+        void latePost(scope, receipt, answer, list => {
+          progress(list);
+          if (current() && !list.pending) status("");
+        }).catch(() => { /* Keep the ID for Check result on any inconclusive reply. */ });
+      }
+      if (saved.list.pending) return uncertain;
       if (!same(saved.list, { rows })) throw new ListError(STALE);
-      if (!result.posted) return result.problem!;
-      left.sol -= BigInt(cost.sol);
-      left.usdc -= BigInt(cost.usdc);
+      const failed = results.find(result => result && !result.posted);
+      if (failed) return failed.problem!;
       expected = saved.list;
       // Every initial quote can include the same one-time posting record.
       // Its creation makes the remaining quotes invalid, even at a stable rate.

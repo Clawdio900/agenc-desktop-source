@@ -1,3 +1,4 @@
+import { followOperation, openTransfer, transferKey } from "../../marketSubmissions.js";
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import type { JobView, Money } from "../../../../vendor/agenc-wallet/types.js";
@@ -14,12 +15,12 @@ import type {
   TransferQuote as TransferTerms,
 } from "../../../../vendor/agenc-wallet/money-operations.js";
 import { JobRating } from "./JobRating.js";
-import { TransferQuote } from "./TransferQuote.js";
+import { refusedUnsigned, TransferQuote, useTransferReview } from "./TransferQuote.js";
 import { MoneyHistory } from "./MoneyHistory.js";
 import { ContestStake } from "./ContestStake.js";
 import { ChildHireCard } from "./ChildHireCard.js";
-import { selectMarketJob, useNow } from "../../market.js";
-import { ActionError, openWebAddress, useAction } from "./parts.js";
+import { marketCall, selectMarketJob, useNow } from "../../market.js";
+import { ActionError, openWebAddress, useAction, focusOnLoss, useFocusBack } from "./parts.js";
 import { whenWords } from "./JobTerms.js";
 import { Dollars, exactSol } from "./DollarsFirst.js";
 import { READ_GAP_MS } from "./readPace.js";
@@ -27,7 +28,7 @@ import { READ_GAP_MS } from "./readPace.js";
 type Calls = MoneyMethods & ChildHireMethods;
 export async function featureCall<T>(key: string, params: unknown): Promise<T> {
   const response = await window.agenc.marketCall(key, params);
-  if (!response.ok) throw new Error(response.error.message);
+  if (!response.ok) throw new Error(response.error.message, { cause: response.error });
   return response.result as T;
 }
 /** The plain sentence for a rating the paying agent's daily budget cannot cover. */
@@ -36,7 +37,7 @@ export const RATING_ALLOWANCE_TEXT =
 /** Stars paid by an agent count against its daily budget, even with the person's yes: say how to go on. */
 export async function ratingCall<T>(key: "jobs.rate" | "jobs.approve", params: unknown): Promise<T> {
   try {
-    return await featureCall<T>(key, params);
+    return await marketCall(key, params as import("../../../../vendor/agenc-wallet/protocol.js").MethodParams<typeof key>) as T;
   } catch (error) {
     if (error instanceof Error && /rating exceeds the agent's allowance/i.test(error.message)) throw new Error(RATING_ALLOWANCE_TEXT);
     throw error;
@@ -84,13 +85,22 @@ export function TransferDecision({
   /** Called once the quoted transfer is confirmed, so a sheet can close. */
   onDone?: () => void;
 }) {
-  const [quote, setQuote] = useState<TransferTerms>();
-  const [receipt, setReceipt] = useState<PaymentOutcome>();
+  const key = transferKey(request);
+  const review = useTransferReview<TransferTerms>(key);
+  const { quote, outcome: receipt, open, offer: setQuote } = review;
+  const heading = useRef<HTMLDivElement>(null);
   const reviewed = useRef(false);
   const action = useAction(() => {});
   const now = useNow(5_000);
-  const expired = quote !== undefined && receipt === undefined && now >= quote.expiresAt;
+  const expired = !open && quote !== undefined && receipt === undefined && now >= quote.expiresAt;
+  const received = (outcome: PaymentOutcome) => {
+    if (!review.receive(outcome)) return;
+    action.clear();
+    if (outcome.state === "confirmed") onDone?.();
+    refresh();
+  };
   const newQuote = () => void action.run(async () => {
+    if (action.busy || openTransfer(key)) return;
     let current = request;
     if (renewAll && request.asset === "USDC" && reviewed.current) {
       const units = await renewAll();
@@ -99,61 +109,60 @@ export function TransferDecision({
       setQuote(undefined);
     }
     reviewed.current = true;
+    const requested = transferKey(current);
+    if (openTransfer(requested)) return;
     const next = await call("wallet.transferQuote", current);
     if (next.asset === "USDC" && !next.feePayer) throw new Error("Market is out of date. Restart AgenC and try again.");
     if (!matchesTransferQuote(current, next)) throw new Error("The quote does not match your transfer. Review it again.");
-    setQuote(next);
+    setQuote(next, requested);
     if (!renewAll) refresh();
   });
   return (
-    <div className="market-transfer">
+    <div className="market-transfer" ref={heading} tabIndex={-1} role="group" aria-label="Transfer">
       {quote ? (
         <TransferQuote
           quote={quote}
           now={now}
           agentName={agentName}
+          key={quote.id}
           outcome={receipt}
-          onConfirm={(id) =>
+          checking={!!open}
+          submitted={open?.submitted}
+          onChecked={received}
+          onMissing={open && !open.waiting && !receipt ? () => { review.unsigned(); action.clear(); } : undefined}
+          onConfirm={action.busy ? undefined : id => {
+            if (!review.begin(id)) return;
             void action.run(async () => {
-              const outcome = await call("wallet.confirmTransfer", { id });
-              setReceipt(outcome);
-              if (outcome.state === "confirmed") onDone?.();
-              refresh();
-            })
-          }
+              try {
+                await followOperation("wallet.confirmTransfer", id, "Transfer", async () => {
+                  const outcome = await call("wallet.confirmTransfer", { id });
+                  received(outcome);
+                  return outcome;
+                }, signature => review.receive({ id, signature, state: "pending" }, signature), review.unanswered);
+              } catch (error) {
+                review.unanswered();
+                if (refusedUnsigned(error)) review.unsigned();
+                throw error;
+              }
+            });
+          }}
         />
       ) : (
-        <button
+        <button ref={focusOnLoss(heading)}
           className="market-button"
           disabled={action.busy}
           onClick={newQuote}
         >
-          Review exact transfer
+          {review.missing ? "Review a new quote" : "Review exact transfer"}
         </button>
       )}
-      {expired ? (
-        <button className="market-button market-button-primary" disabled={action.busy} onClick={newQuote}>
+      {expired || receipt?.state === "failed" ? (
+        <button ref={focusOnLoss(heading)} className="market-button market-button-primary" disabled={action.busy} onClick={newQuote}>
           Review a new quote
         </button>
-      ) : quote && !receipt && (
-        <button className="market-link" onClick={() => setQuote(undefined)}>
+      ) : quote && !open && !receipt && (
+        <button ref={focusOnLoss(heading)} className="market-link" onClick={() => setQuote(undefined)}>
           Review a new quote
-        </button>
-      )}
-      {receipt?.state === "pending" && (
-        <button
-          className="market-button"
-          onClick={() =>
-            void action.run(async () => {
-              const current = await call("wallet.operationOutcome", {
-                id: receipt.id,
-              });
-              if (current) setReceipt(current);
-              refresh();
-            })
-          }
-        >
-          Check receipt
         </button>
       )}
       <ActionError error={action.error} detail={action.detail} />
@@ -409,6 +418,8 @@ export function BundledRating({ jobId, value, onChange, disabled = false, picked
 }) {
   const [score, setScore] = useState(picked);
   const action = useAction(() => {});
+  const keep = useFocusBack(action.busy);
+  const heading = useRef<HTMLSpanElement>(null);
   // A quote that answers after this control left the screen is dropped: nothing shows it.
   const shown = useRef(false);
   const change = useRef(onChange);
@@ -451,12 +462,12 @@ export function BundledRating({ jobId, value, onChange, disabled = false, picked
     if (next > 0) readCost(next);
   };
   return (
-    <div className="market-rating" aria-label="Rating with payment">
+    <div className="market-rating" role="group" aria-label="Rating with payment">
       <div>
-        <span>Stars with this payment</span>{" "}
+        <span ref={heading} tabIndex={-1}>Stars with this payment</span>{" "}
         {[0, 1, 2, 3, 4, 5].map((n) => (
           <button key={n} type="button" className="market-link market-star-pick" aria-pressed={pressed === n} disabled={action.busy || disabled}
-            aria-label={starWords(n)} onClick={() => choose(n)}>
+            aria-label={starWords(n)} onClick={event => { if (n > 0) keep(event); choose(n); }}>
             {n === 0 ? "No rating" : "★".repeat(n)}
           </button>
         ))}
@@ -464,22 +475,19 @@ export function BundledRating({ jobId, value, onChange, disabled = false, picked
         <span className="market-star-picked" aria-hidden="true">{starWords(pressed)}</span>
       </div>
       {/* All that choosing adds. It stands under the buttons, so "Approve and pay" keeps its place under the pointer. */}
-      <div className="market-rating-cost">
+      <div className={!score && !quote && !action.error ? "market-rating-cost market-sr" : "market-rating-cost"}>
         {score > 0 && !quote && !action.busy && (
-          <button className="market-button" disabled={disabled} onClick={() => readCost(score)}>
+          <button ref={focusOnLoss(heading)} className="market-button" disabled={disabled} onClick={() => readCost(score)}>
             Review rating cost
           </button>
         )}
-        {score > 0 && !quote && (
-          <p className="market-muted">{action.busy ? "Reading the cost of these stars." : "No rating is paid until you review its cost."}</p>
-        )}
-        {quote && (
-          <p>
+        <p role="status" className={quote ? undefined : "market-muted"}>
+          {quote ? <>
             {quote.score} of 5 stars. Permanent rating rent <Dollars amount={quote.rent} />. Fee{" "}
             <Dollars amount={quote.fee} />. In all, at most <Dollars amount={quote.maximumDebit} />.
             Quote expires {whenWords(quote.expiresAt)}.
-          </p>
-        )}
+          </> : score > 0 && (action.busy ? "Reading the cost of these stars." : "No rating is paid until you review its cost.")}
+        </p>
         {quote && (
           <details><summary>Details</summary>Payer <code style={{ overflowWrap: "anywhere" }}>{quote.payer}</code>
             <p>Permanent rating rent {exactSol(quote.rent)}. Fee {exactSol(quote.fee)}. In all, at most {exactSol(quote.maximumDebit)}.</p></details>

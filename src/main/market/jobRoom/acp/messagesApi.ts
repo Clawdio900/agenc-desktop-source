@@ -27,7 +27,7 @@ export function messagesRoute(id: ModelRoomAgent, choice: PaidModelChoice, key: 
 }
 
 export function messagesSide(route: MessagesRoute, tool: string, description: boolean, cents: number, signal: AbortSignal, send: typeof fetch, limits: ProxyLimits) {
-  const { ask, costUsd, loginRefused } = messagesModel(route, cents, signal, send, limits);
+  const { ask, costUsd, loginRefused, isFileAnswer } = messagesModel(route, cents, signal, send, limits);
   const tools = [{
     name: tool,
     description: "Run one foreground shell command inside the job room.",
@@ -39,7 +39,7 @@ export function messagesSide(route: MessagesRoute, tool: string, description: bo
     result: (id: string, content: string): Message => ({ role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] }),
   };
   return {
-    costUsd, loginRefused,
+    costUsd, loginRefused, isFileAnswer,
     async ask(history: ModelHistory, { turns: asked, offered }: RoomRequest): Promise<ModelAnswer> {
       const system: Block[] = [], messages: { role: Message["role"]; content: Block[] }[] = [];
       for (const { role, content } of history.write(turns, asked) as Message[]) {

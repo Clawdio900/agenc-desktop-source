@@ -439,6 +439,24 @@ describe("Market after a Submit whose transaction was not confirmed", { timeout:
     } finally { await view.unmount(); }
   });
 
+  it("keeps the keyboard off a new worker price when a submission times out", async () => {
+    const { state } = wallet();
+    state.pending[0]!.expiresAt = Date.now() + 4000;
+    const view = await mount();
+    try {
+      await press("Notifications1");
+      await press("Review");
+      const card = dom.document.querySelector(".market-wait-details")!.querySelector("article")!;
+      const submit = card.querySelector(".market-button-primary")!;
+      submit.focus();
+      await settle(4000);
+      expect(card.contains(submit)).toBe(false);
+      expect(dom.document.activeElement === card.querySelector("strong")).toBe(true);
+      expect(card.querySelector('[role="alert"]')!.textContent).toContain("lapsed");
+      expect(state.decides).toEqual([]);
+    } finally { await view.unmount(); }
+  });
+
   it("asks the agent to hand in an expired proposal again without quoting the owner's delivery", async () => {
     const { state } = wallet();
     const old = state.pending[0]!;

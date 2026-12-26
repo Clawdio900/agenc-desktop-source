@@ -143,7 +143,7 @@ export function usePanelQuote(draft: Draft | null, { shown = true, paused: hold 
     if (!input || !shown || paused || current?.error || flight.current) return;
     const draft: Draft = JSON.parse(input);
     const previous = result?.input === input ? result.quote ?? result.previous : undefined;
-    const due = current?.quote?.expiresAt ?? Date.now() + 250;
+    const due = current?.quote?.expiresAt ?? Date.now() + 130;
     let started = false;
     const check = () => {
       const now = Date.now();

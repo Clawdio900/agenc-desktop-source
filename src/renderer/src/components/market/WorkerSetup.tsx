@@ -1,9 +1,10 @@
+import { useRef } from "react";
 import type { WorkerSetupCard } from "../../../../shared/market.js";
 import { paidSetupSteps, setupCardId, setupSignInAgent } from "../../../../shared/market.js";
 import { OUTSIDE_AGENT_LABELS } from "../../../../shared/outsideAgents.js";
 import { businessCall } from "../../market.js";
 import { centsOf, centsText, quoteDetailRows, sellerLines } from "./chatCardWords.js";
-import { ActionError, useAction } from "./parts.js";
+import { ActionError, focusOnLoss, useAction } from "./parts.js";
 import { whenWords } from "./JobTerms.js";
 
 export function WorkerSetup({
@@ -14,6 +15,7 @@ export function WorkerSetup({
   refresh: () => void;
 }) {
   const action = useAction(refresh);
+  const heading = useRef<HTMLElement>(null);
   const decide = (approve: boolean) =>
     action.run(async () => {
       try {
@@ -28,7 +30,7 @@ export function WorkerSetup({
   return (
     <article className="market-need" aria-label="Worker setup">
       <div className="market-need-main">
-        <strong>{card.paid ? (card.funding ? `Set up ${card.paid.name} for paid jobs, and ${card.name} to take work` : `Set up ${card.paid.name} for paid jobs`) : `Set up ${card.name} to take work`}</strong>
+        <strong ref={heading} tabIndex={-1}>{card.paid ? (card.funding ? `Set up ${card.paid.name} for paid jobs, and ${card.name} to take work` : `Set up ${card.paid.name} for paid jobs`) : `Set up ${card.name} to take work`}</strong>
         {card.funding && (
           <p>
             You will choose each open job and review its deposit before claiming
@@ -51,7 +53,7 @@ export function WorkerSetup({
                 card.preparing ||
                 Number(card.funding?.shortfall?.lamports ?? 0) > 0
               }
-              onClick={() => void decide(true)}
+              ref={focusOnLoss(heading)} onClick={() => void decide(true)}
             >
               {card.preparing
                 ? "Preparing the room"
@@ -63,7 +65,7 @@ export function WorkerSetup({
           <button
             className="market-button"
             disabled={action.busy || card.preparing}
-            onClick={() => void decide(false)}
+            ref={focusOnLoss(heading)} onClick={() => void decide(false)}
           >
             {card.outcomeUnknown ? "Dismiss" : "Decline"}
           </button>

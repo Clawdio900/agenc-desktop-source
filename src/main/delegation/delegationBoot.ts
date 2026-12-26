@@ -105,10 +105,13 @@ export function createDelegationHost(parts: {
       if (!window.isDestroyed()) window.webContents.send("agenc:event", event);
     }
   };
+  let worktrees: JobWorktrees | undefined;
   const host = new DelegationHost({
     runner: createChildRunner(parts),
     // Next to Desktop's own folder, never inside it: outside agents are walled off from that folder (and its wallet).
-    worktrees: new JobWorktrees({ storageDirectory: jobsFolder(parts.userDataPath), env: withoutAiKeys(spawnPathEnv()) }),
+    get worktrees() {
+      return worktrees ??= new JobWorktrees({ storageDirectory: jobsFolder(parts.userDataPath), env: withoutAiKeys(spawnPathEnv()) });
+    },
     payer: payerReader(parts.marketHost),
     // Only Core chats carry the delegation tools, so only their turns hold job asks.
     activeTurn: sessionId => parts.outside?.owns(sessionId) ? null : parts.bridge.activeTurnOf(sessionId),

@@ -877,7 +877,7 @@ void app.whenReady().then(async () => {
       assert.fail(`never: ${what}`);
     };
     await inResearcher(pressIn("More"));
-    await inResearcher(setField(`[...row.querySelectorAll("label.market-sr")].find(l => l.innerText === "Smallest pay").control`, "50.00"));
+    await inResearcher(setField(`[...row.querySelectorAll("label.market-sr")].find(l => l.innerText === "Smallest pay, in dollars").control`, "50.00"));
     await inResearcher(`row.querySelector('input[aria-label="Take jobs while idle"]').click();`);
     const named = await wallet.call("overview", {});
     assert.ok(named.ok);
@@ -887,7 +887,7 @@ void app.whenReady().then(async () => {
     await until(() => js<boolean>(`return !!${researcher}.querySelector('input[aria-label="Service name"]');`), "the place to name a service");
     await inResearcher(setField(`row.querySelector('input[aria-label="Service name"]')`, "Line Writer"));
     await inResearcher(setField(`row.querySelector('input[aria-label="What the buyer gets"]')`, "One friendly line about anything you name."));
-    await inResearcher(setField(`[...row.querySelectorAll("label.market-sr")].find(l => l.innerText === "Price of the service").control`, "0.40"));
+    await inResearcher(setField(`[...row.querySelectorAll("label.market-sr")].find(l => l.innerText === "Price of the service, in dollars").control`, "0.40"));
     await inResearcher(pressIn("Offer it"));
     await approveSeller();
     await until(async () => (await researcherView()).earn.offers[0]?.status === "live", "Line Writer on offer", 1_800);
@@ -896,7 +896,7 @@ void app.whenReady().then(async () => {
     assert.ok(wordsCost !== null && wordsCost.usdCents !== null, "the wallet says what new words cost");
     const wordsLine = `Saving new words costs ${formatUsd(wordsCost.usdCents)} for the marketplace's safety check, and that does not come back.`;
     const summaryField = `row.querySelector('input[aria-label="What the buyer of Line Writer gets"]')`;
-    const priceField = `[...row.querySelectorAll("label.market-sr")].find(l => l.innerText === "Price of Line Writer").control`;
+    const priceField = `[...row.querySelectorAll("label.market-sr")].find(l => l.innerText === "Price of Line Writer, in dollars").control`;
     const shownCost = (): Promise<string> => js<string>(`const e=${researcher}.querySelector(".market-words-cost"); return e ? e.innerText : "";`);
     await until(() => js<boolean>(`return !!${researcher}.querySelector('input[aria-label="What the buyer of Line Writer gets"]');`), "Line Writer's own setting");
     assert.equal(await shownCost(), "", "nothing changed, no price");

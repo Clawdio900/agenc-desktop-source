@@ -480,7 +480,7 @@ app.whenReady().then(async () => {
     await js(`const set = window.agenc.marketSetNetwork; window.__realSetNetwork = set;
       window.agenc.marketSetNetwork = next => new Promise(done => { window.__releaseSwitch = () => done(set(next)); });`);
     await clickText('Real money', '.market-mode');
-    await tickerSays('.market-notice', 'switching to real money');
+    await tickerSays('.market-notice', 'leaving practice');
     await capture('market-01c-switching');
     await js('window.__releaseSwitch(); window.agenc.marketSetNetwork = window.__realSetNetwork;');
     await until('.market-backup');
@@ -972,7 +972,9 @@ app.whenReady().then(async () => {
     assert.match(asked, /From your main balance\s+\$[\d.]+\s+Only if you cancel or turn it down, the first time\s+\$0\.01/);
     await clickText('No thanks', '.market-needs');
     await untilText('Not approved. Nothing was spent.');
-    assert.equal(await js('return document.querySelector(".market-banner[role=status] span").innerText;'), 'Not approved. Nothing was spent.');
+    assert.equal(await js('return document.querySelector(".market-banner > span").innerText;'), 'Not approved. Nothing was spent.');
+    // A screen reader hears it from the line that is always there.
+    assert.ok(await js(`return [...document.querySelectorAll('.market-sr[role=status]')].some(e => e.textContent === 'Not approved. Nothing was spent.');`));
 
     // 8b. An agent asks to post a request above what it may spend: the card
     //     says it is a request, that anyone can read it, and the whole cost.

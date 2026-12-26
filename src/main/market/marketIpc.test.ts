@@ -60,6 +60,8 @@ const EXPECTED: readonly WalletMethod[] = [
   "approvals.get",
   "approvals.outcome",
   "approvals.refresh",
+  // Reads a service before the first price is asked for. It moves nothing, and no chat may call it.
+  "wallet.prepareHire",
   "wallet.quoteHire",
   "wallet.quotePost",
   "jobs.contestPage", "jobs.contestReceipts", "jobs.contestQuote",
@@ -163,6 +165,7 @@ describe("the Market panel's requests", () => {
 
   it("are exactly the owner requests the panel makes, the provider's dispute included", () => {
     expect([...PANEL_METHODS].sort()).toEqual([...EXPECTED].sort());
+    expect(AGENT_METHODS).not.toContain("wallet.prepareHire");
   });
 
   it("keep the dispute out of every agent connection, so no chat or outside agent can post a bond", () => {
@@ -172,6 +175,15 @@ describe("the Market panel's requests", () => {
     }
     expect(AGENT_METHODS).not.toContain("jobs.dispute");
     expect(PANEL_METHODS.has("jobs.dispute")).toBe(true);
+  });
+
+  it("passes only an explicit signed retry and its receipt id", async () => {
+    const { ask, calls } = panel();
+    const retry = { id: "original", retry: true };
+    for (const bad of [{ ...retry, retry: false }, { ...retry, to: "other" }, { retry: true }])
+      expect(await ask("wallet.confirmTransfer", bad)).toMatchObject({ ok: false });
+    expect(await ask("wallet.confirmTransfer", retry)).toMatchObject({ ok: true });
+    expect(calls).toEqual([["wallet.confirmTransfer", retry]]);
   });
 
   it("move the person's money only by a quote and the yes to its id", async () => {

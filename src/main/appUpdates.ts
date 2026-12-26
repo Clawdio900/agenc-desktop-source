@@ -34,6 +34,7 @@ import { DownloadPageUpdater } from "./downloadPageUpdater.js";
 import { UpdateVersionStore } from "./updateVersionStore.js";
 import { inspectMacBundle, MAC_SYSTEM_TOOLS, stagingRoot, type MacBundleInstall } from "./macBundleInstall.js";
 import { MacBundleUpdater, tidyStaging } from "./macBundleUpdater.js";
+import { appSignature } from "./macAppSignature.js";
 import { resolvePrivateCoreRuntime, type PrivateCoreLaunchContract } from "./privateCoreRuntime.js";
 import { heldMessage, settleRelaunch } from "./macRelaunch.js";
 import { announceLeaving, clearLeaving } from "./outsideAgents/connect/leaving.js";
@@ -266,7 +267,7 @@ export async function verifyOfferedUpdate(
 
 async function requireSignedBundle(kind: UpdateChannelKind): Promise<void> {
   const bundle = resolve(dirname(app.getPath("exe")), "..", "..");
-  await execFileAsync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], { timeout: 5000 });
+  await appSignature.verify(bundle);
   const signature = await execFileAsync("/usr/bin/codesign", ["-dv", "--verbose=4", bundle], { timeout: 5000 });
   // Squirrel.Mac only replaces an app whose running copy is signed; releases
   // additionally have to carry the Developer ID identity that ships to users.
@@ -525,7 +526,10 @@ export async function createAppUpdater(options: CreateAppUpdaterOptions): Promis
         fetcher: options.fetchManifest ?? fetchWithChromium, download: streamWithChromium, tools: MAC_SYSTEM_TOOLS, log, versionStore,
         launch: options.launch ?? LAUNCH_SNAPSHOT, pid: process.pid,
         profile, inspector,
-        helperRuntime: () => updateHelperRuntime().nodeCommand,
+        helperRuntime: async () => {
+          await appSignature.wait();
+          return updateHelperRuntime().nodeCommand;
+        },
         logFile: join(profile, "updates.log"), quit: () => app.quit(), rollback,
         leaving: () => announceLeaving(app.getPath("userData")),
       });

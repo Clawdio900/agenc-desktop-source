@@ -23,6 +23,23 @@ function fixture() {
 afterEach(() => vi.useRealTimers());
 
 describe("packaged Whisper engine diagnostics", () => {
+  it("waits for the app check before checking the engine and respects cancellation meanwhile", async () => {
+    const ready = deferred<void>();
+    const engineError = vi.fn(() => "Repair the engine.");
+    const connect = vi.fn();
+    const bridge = new WhisperBridge(connect, { packaged: true, waitForRuntime: () => ready.promise, engineError });
+    const owner = {};
+    const checking = bridge.status(owner);
+    const voice = bridge.transcribe(owner, input()).catch(error => error);
+    expect(engineError).not.toHaveBeenCalled();
+    expect(bridge.cancel(owner, "voice-1")).toEqual({ cancelled: true });
+    ready.resolve();
+    expect(await checking).toMatchObject({ available: false, reason: "Repair the engine." });
+    expect(await voice).toMatchObject({ message: expect.stringContaining("CANCELLED") });
+    expect(connect).not.toHaveBeenCalled();
+    bridge.close();
+  });
+
   it("blocks only speech RPCs before connecting when the included engine is invalid", async () => {
     const connect = vi.fn();
     const reason = "The included Whisper engine could not be verified. Reinstall AgenC Desktop.";

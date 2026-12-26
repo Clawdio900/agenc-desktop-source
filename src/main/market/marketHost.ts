@@ -59,7 +59,7 @@ import {
 import { USDC_MINT } from "../../vendor/agenc-wallet/format.js";
 import { matchesCreditQuote, type CreditQuote } from "../../shared/usdcCredits.js";
 import { AGENT_METHODS, type MethodParams, type MethodResult, type PriceInput, type WalletEvent, type WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
-import type { AgentView, JobView, WalletOverview } from "../../vendor/agenc-wallet/types.js";
+import type { ActivityView, AgentView, JobView, Money, WalletOverview } from "../../vendor/agenc-wallet/types.js";
 import { scopedChildCall } from "./childRoomHost.js";
 import { openBackgroundWallet, UnlockRefused, unlockServerKeyFile } from "../../vendor/agenc-wallet/unlock.js";
 import {
@@ -201,7 +201,8 @@ const LEGACY_WALLET_SOCKET_DIGEST = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8
  * A new version takes the first row, and the released pin of the one before it stays below.
  */
 const WALLET_RELEASES = [
-  ["0.1.45", walletPin.bundle.sha256],
+  ["0.1.46", walletPin.bundle.sha256],
+  ["0.1.45", "166a8290b816be1ea00bd3b5bf0592d3f4029af0d8fa57dbf40b4c47f827f417"],
   ["0.1.44", "dbfa83456caba34c09007c91668b95ae65d6576d8b4bf6d7e3463fd5d7ba2b28"],
   ["0.1.43", "a64b11311247ffc185d859b14c7f05f0ebe1c1427ee1b361061b4fe05af55fba"],
   ["0.1.42", "6e8b867ca26de740f1b45d7e5e40574a874a995149b0eb5cef700c2d68198372"],
@@ -402,6 +403,8 @@ export interface MarketHostDeps {
   readonly userDataPath: string;
   /** Locate the service, or null when this build does not carry it. */
   readonly resolveService: () => MarketServiceEntry | null;
+  /** On packaged Macs, wait for the app's signature before resolving any commands. */
+  readonly waitForRuntime?: () => Promise<void>;
   /** A Node runtime for the service (the bundled Core's, or one on PATH). */
   readonly resolveNode: () => string;
   /** Environment for the service: PATH and the like, never provider keys. */
@@ -1479,9 +1482,10 @@ export class MarketHost {
     return typeof description === "string" && description.length > 0 && description.length <= 2000 ? description : null;
   }
   #catalog?: ReturnType<typeof createPublicCatalogClient>;
-  publicSearch(query: DiscoveryQuery) {
+  async publicSearch(query: DiscoveryQuery) {
+    if (this.#deps.waitForRuntime) await this.#deps.waitForRuntime();
     const service = this.#deps.resolveService();
-    if (!service || this.callScope() !== "mainnet") throw new Error("The public catalog is unavailable.");
+    if (!service || this.#stopped || this.callScope() !== "mainnet") throw new Error("The public catalog is unavailable.");
     this.#catalog ??= createPublicCatalogClient(service.file, this.#deps.resolveNode(), this.#deps.serviceEnv().LD_LIBRARY_PATH);
     return this.#catalog.search(query).then(page => plainNames(page));
   }
@@ -1916,6 +1920,10 @@ export class MarketHost {
 
     let node: string;
     try {
+      if (this.#deps.waitForRuntime) {
+        await this.#deps.waitForRuntime();
+        if (!this.#canStart(network)) return;
+      }
       node = this.#deps.resolveNode();
       // Core's Node finds the library that ships beside it only through this environment.
       const { stdout } = await execFileAsync(node, ["--version"], { timeout: 10_000, env: this.#deps.serviceEnv() });
@@ -2031,7 +2039,7 @@ export class MarketHost {
     const { child, socketPath, ownerToken } = connection;
     let owner: WalletClient | undefined;
     try {
-      owner = await connectWallet({ socketPath, token: ownerToken, onEvent: event => this.#deps.onEvent(event) });
+      owner = await connectWallet({ socketPath, token: ownerToken, onEvent: event => this.#ownerEvent(owner, event) });
       await this.#ready(owner, { ...connection, background: null, staleConnection: false }, true);
       const network = this.#networkOf(connection);
       if (network !== this.#network) await this.#stopChild(child, network === "mainnet");
@@ -2561,7 +2569,7 @@ export class MarketHost {
         const connection = walletConnection(() => connectWallet({
           socketPath,
           token: opened.ownerToken,
-          onEvent: (event) => this.#deps.onEvent(event),
+          onEvent: (event) => this.#ownerEvent(owner, event),
           onClose: () => {
             if (connected !== null && this.#running === connected) this.#lostBackground(connected);
           },
@@ -3246,11 +3254,40 @@ export class MarketHost {
   // Reuse reads made by Settings, the room watch and the panel. A slow overview
   // requested before an Earns answer must not switch the row back afterwards.
   #panelRead = 0;
-  #publishPanel(job?: JobView): void {
+  #publishPanel(job?: JobView, activity?: ActivityView): void {
     // A renderer closing during the reply cannot change the outcome of an owner action.
     try {
-      if (this.#status === "ready") this.#deps.onPanelRead?.(job ? { ...this.state, panelJob: job } : this.state);
+      if (this.#status === "ready") this.#deps.onPanelRead?.({
+        ...this.state, ...(job && { panelJob: job }), ...(activity && { panelActivity: activity }),
+      });
     } catch { /* The next window reads the wallet again. */ }
+  }
+
+  // Older wallets send just the id. Keep the owner snapshot on the panel channel.
+  #ownerEvent(owner: WalletClient | null | undefined, event: WalletEvent & { entry?: ActivityView; confirmed?: {
+    job: JobView; held: Money; buyer: Pick<AgentView, "spent" | "usdcHeld" | "usdcSpent"> & { held?: Money };
+    activity?: ActivityView;
+  } }): void {
+    const running = this.#running;
+    if (event.type === "activity" && event.entry) {
+      if (running && running.owner === owner) this.#publishPanel(undefined, event.entry);
+      return this.#deps.onEvent({ type: "activity" });
+    }
+    if (event.type !== "job" || !event.confirmed) return this.#deps.onEvent(event);
+    if (!running || running.owner !== owner || running.panelOverview.network !== this.#network) return;
+    const { job, held, buyer, activity } = event.confirmed;
+    if (job.id === event.jobId && job.role === "buying") {
+      // These totals already include this decision. Leave balances to the next balance read.
+      const overview = running.panelOverview;
+      running.panelRevision = ++this.#panelRead;
+      running.panelOverview = {
+        ...overview, held,
+        ...(job.agentId === "" ? { main: { ...overview.main, ...buyer } }
+          : { agents: overview.agents.map(agent => agent.id === job.agentId ? { ...agent, ...buyer } : agent) }),
+      };
+      this.#publishPanel(job, activity);
+    }
+    this.#deps.onEvent({ type: "job", jobId: event.jobId });
   }
 
   #showAgent(owner: WalletClient, agent: AgentView, localOnly = false): void {
@@ -3310,7 +3347,7 @@ export class MarketHost {
       }
     }
     if (answer.ok && current && current === this.#running &&
-        (method === "approvals.decide" || method === "jobs.approve" || method === "jobs.confirmReview")) {
+        (method === "approvals.decide" || method === "jobs.approve" || method === "jobs.confirmReview" || method === "jobs.refund")) {
       const job = (answer.result as { job?: JobView } | null)?.job;
       if (job?.id) this.#publishPanel(job);
     }
@@ -3860,6 +3897,11 @@ export class MarketHost {
     let made: NewUnlockSecret | null = null;
     let unplaced = false;
     try {
+      if (this.#deps.waitForRuntime) {
+        await this.#deps.waitForRuntime();
+        if (this.#updateHold) return { ok: false, message: this.#updateMessage };
+        if (this.#network !== "mainnet" || this.#stopped) return { ok: false, message: "Market is closed." };
+      }
       node = this.#deps.resolveNode();
       try {
         unlock = this.#deps.unlockSecret();
@@ -4653,6 +4695,7 @@ export class MarketHost {
     const network = this.#network;
     const current = () => allowed() && !signal.aborted && !this.#stopped && !this.#quitting && this.#network === network;
     const halted = setupHalted(setup);
+    if (this.#deps.waitForRuntime) await this.#deps.waitForRuntime();
     if (!current()) return halted;
     // An agent for paid jobs that takes none in this version (`paidJobsOff`) stops the setup of either money here.
     if (paid === undefined && this.#paidJobsOff()) return CODEX_PLAN_UNAVAILABLE;
@@ -5470,6 +5513,7 @@ export class MarketHost {
           db.prepare("PRAGMA schema_version").get();
           db.close();
         `;
+        if (this.#deps.waitForRuntime) await this.#deps.waitForRuntime();
         await execFileAsync(this.#deps.resolveNode(), ["-e", probe, "--", file],
           { env: this.#deps.serviceEnv(), timeout: 3000, windowsHide: true });
       }
@@ -5999,6 +6043,8 @@ export class MarketHost {
     if (this.#readerEntry || this.#stopped) return Promise.resolve();
     clearTimeout(this.#capabilityRetry);
     return this.#capability ??= (async () => {
+      if (this.#deps.waitForRuntime) await this.#deps.waitForRuntime();
+      if (this.#stopped) return;
       const entry = this.#deps.resolveService();
       if (!entry) { this.#readerProblem = HANDOVER_WORDS.unsupported; return; }
       const probe = join(tmpdir(), "agenc-probe-" + randomBytes(16).toString("hex"));
@@ -6383,6 +6429,7 @@ export class MarketHost {
   }
 
   async #savedStatus(entry: MarketServiceEntry, signal: AbortSignal, until: number) {
+    if (this.#deps.waitForRuntime) await this.#deps.waitForRuntime();
     const read = await execFileAsync(this.#deps.resolveNode(), [...walletArguments(entry), "update-status",
       "--data-dir", join(this.#deps.userDataPath, "wallet")], { signal, timeout: Math.max(1, until - Date.now()),
       env: this.#deps.serviceEnv(), maxBuffer: 256, windowsHide: true }).catch(() => null);
@@ -6457,6 +6504,10 @@ export class MarketHost {
     if (!manager || !entry) return;
     const socket = marketSocketPath(this.#deps.userDataPath, "mainnet");
     try {
+      if (this.#deps.waitForRuntime) {
+        await this.#deps.waitForRuntime();
+        if (!this.#canStart("sandbox")) return;
+      }
       this.#doorOpen = await this.#deps.keyDoorReady?.() === true;
       const { spec, state } = await this.#startupRegistration(manager, this.#deps.resolveNode(), base, entry, "mainnet");
       if (state === "no-manager") throw new Error("No service manager.");

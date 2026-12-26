@@ -81,7 +81,7 @@ export function laterChoice(choice: PaidModelChoice, holds: (choice: PaidModelCh
 }
 
 /** What the model reads when the job's time or money comes to its end. Nobody else tells it: it would go on until it is cut off. */
-export const NEARLY_OVER = "\n\nFrom AgenC: this job has little time or money left. Run another command only if a file of the delivery is still missing, and give your final answer now.";
+export const NEARLY_OVER = "\n\nFrom AgenC: this job has little time or money left. Save any requested file in /work/outbox now. Give your final answer. If you cannot save it, answer with just its contents.";
 /** The last call of a job: how long its request was, and what it did cost. */
 export interface LastCall { readonly input: number; readonly cost: number }
 export const NO_CALL: LastCall = { input: Infinity, cost: 0 };
@@ -103,8 +103,8 @@ function largest(most: number, fits: (n: number) => boolean): number {
   return low;
 }
 /** What the model reads before the last commands that the job's money pays for, and before an answer that no command can follow. */
-export const LAST_ROUND = "\n\nFrom AgenC: this job has little time or money left. Run commands one last time if something is still missing, above all a file of the delivery. Otherwise give your final answer now.";
-export const LAST_ANSWER = "\n\nFrom AgenC: the job's money pays for no more commands. Give your final answer now, with what you have. If a file is still missing, put its text into the answer.";
+export const LAST_ROUND = "\n\nFrom AgenC: this job has little time or money left. Save any requested file in /work/outbox now, before tools stop. If you cannot, answer with just its contents. Otherwise finish now.";
+export const LAST_ANSWER = "\n\nFrom AgenC: the job's money pays for no more commands. Give your final answer now. If a requested file is missing, answer with just its contents.";
 /**
  * What a call is expected to cost at most, when the provider still has `kept` tokens of it in its cache, for a twentieth or a tenth of
  * their price. What the call holds before it goes out is `callTicks` all the same.

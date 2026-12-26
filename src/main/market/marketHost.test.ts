@@ -476,7 +476,8 @@ describe("wallet host", () => {
     `);
     const agent = { id: "agent", scope: null, earn: { enabled: true } };
     const overview = { network: "sandbox", capabilities: WALLET_CAPABILITIES, agents: [agent] };
-    const job = { role: "buying", id: "job", status: "paid" };
+    const job = { role: "buying", agentId: agent.id, id: "job", status: "paid" };
+    const refund = { ...job, id: "other", status: "refunded" };
     let release!: () => void;
     const call = vi.fn(async (method: string, params: { workWatch?: boolean }) => {
       if (method === "overview" && params.workWatch) await new Promise<void>(resolve => { release = resolve; });
@@ -484,10 +485,11 @@ describe("wallet host", () => {
       if (method === "agents.create") return agent;
       if (method === "earn.set") return { ...agent, earn: { enabled: false } };
       if (method === "jobs.approve") return { job };
+      if (method === "jobs.refund") return { job: refund };
       throw Error(method);
     });
-    vi.spyOn(socketClient, "connectWallet").mockResolvedValue({ role: "owner", agentId: null, close() {}, call } as unknown as socketClient.WalletClient);
-    const { host: market, panels } = start({ userDataPath, entry: { file, kind: "checkout" } });
+    const connect = vi.spyOn(socketClient, "connectWallet").mockResolvedValue({ role: "owner", agentId: null, close() {}, call } as unknown as socketClient.WalletClient);
+    const { host: market, panels, events } = start({ userDataPath, entry: { file, kind: "checkout" } });
     await market.setNetwork("sandbox");
     expect(market.state.panelOverview?.agents[0]?.earn.enabled).toBe(true);
     const before = panels.length;
@@ -498,10 +500,31 @@ describe("wallet host", () => {
     await old;
     expect(market.state.panelOverview?.agents[0]?.earn.enabled).toBe(false);
     expect(panels).toHaveLength(before + 1);
+    const prior = release;
+    const stale = market.call("overview", { workWatch: true });
+    await vi.waitFor(() => expect(release).not.toBe(prior));
+    const paid = { id: "a1", kind: "paid", jobId: job.id };
+    const buyer = { usdcSpent: { units: "3000000" }, usdcHeld: { units: "0" } };
+    const event = { type: "job", jobId: job.id, confirmed: { job, buyer, held: { lamports: "0" }, activity: paid } };
+    const calls = call.mock.calls.length;
+    connect.mock.calls[0]![0].onEvent!(event as WalletEvent);
+    expect.soft(panels.at(-1)).toMatchObject({ panelJob: job, panelActivity: paid });
+    expect.soft(events.at(-1)).toEqual({ type: "job", jobId: job.id });
+    expect(call.mock.calls).toHaveLength(calls);
+    release();
+    await stale;
+    expect.soft(market.state.panelOverview?.agents[0]).toMatchObject({ ...buyer, earn: { enabled: false } });
     await market.call("jobs.approve", { jobId: "job" });
     expect(panels.at(-1)?.panelJob).toEqual(job);
     expect(market.state.panelJob).toBeUndefined();
     expect(call.mock.calls.filter(([method]) => method === "jobs.approve")).toHaveLength(1);
+    const entry = { id: "a2", kind: "tidied", jobId: job.id };
+    connect.mock.calls[0]![0].onEvent!({ type: "activity", entry } as WalletEvent);
+    expect(panels.at(-1)?.panelActivity).toEqual(entry);
+    expect(panels.at(-1)?.panelJob).toBeUndefined();
+    expect(events.at(-1)).toEqual({ type: "activity" });
+    await market.call("jobs.refund", { jobId: refund.id });
+    expect(panels.at(-1)?.panelJob).toEqual(refund);
   });
 
   it("gives a stopped job its own reason, never the one an earlier job of that agent left", async () => {

@@ -10,14 +10,14 @@
 
 import { askedChecks } from "./askedChecks.js";
 import { beginDecisionWatch } from "../../readGate.js";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { Money, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
 import { jobRoomSize, paidSetupSteps, paysFirstOnly, setupCardId, type WorkerSetupCard } from "../../../../shared/market.js";
 import { usdcWork, workAmount } from "../../../../shared/usdcWork.js";
 import { AGENT_RECORD, HELD_UNTIL_OVER, transferLabel } from "../../../../shared/workLabels.js";
 import { SetupSignIn } from "./WorkerSetup.js";
 import { businessCall, marketCall, selectMarketJob, useNow } from "../../market.js";
-import { CardReadyNote, LapsedPrice, useCardGuard } from "./parts.js";
+import { CardReadyNote, LapsedPrice, useCardGuard, ChatOutcome, focusOnLoss } from "./parts.js";
 import { detailMoneyText, moneyText, quoteDetailRows, sellerLines, type DetailRow, type ShortLine } from "./chatCardWords.js";
 import { dailyAmountYesWords, durationWords, partyWords, workPayment } from "./plainWords.js";
 import { whenWords } from "./JobTerms.js";
@@ -142,7 +142,9 @@ export function ChatWorkCard({ quote, name, waiting, onOpenMarket, job: worked }
   readonly job?: WorkLaterJob;
 }): ReactNode {
   const guard = useCardGuard();
+  const heading = useRef<HTMLParagraphElement>(null);
   const [phase, setPhase] = useState<Phase>(() => phaseOf(quote.id));
+  const [shownAt] = useState(() => Date.now());
   const { card: element, expired, live } = useWorkQuote(quote, waiting && phase.kind !== "working" && phase.kind !== "done");
   const now = useNow(15_000);
   const { job } = quote;
@@ -186,7 +188,7 @@ export function ChatWorkCard({ quote, name, waiting, onOpenMarket, job: worked }
   }
   return (
     <article ref={element} className="market-approval chat-market-card" data-chat-market-card={quote.id} tabIndex={-1} aria-label={`${title}: ${job.title}`}>
-      <p className="market-approval-ask"><strong>{title}</strong> {job.title}</p>
+      <p ref={heading} tabIndex={-1} className="market-approval-ask"><strong>{title}</strong> {job.title}</p>
       {lastTry !== null && waiting && phase.kind === "asking" && <p className="market-warn" role="status">{lastTry}</p>}
       {job.request !== "" && <ApprovalText prose className="market-request" text={job.request} />}
       {(job as typeof job & { proposal?: boolean }).proposal && <p>Agent proposal. Submitting it replaces any saved work in Jobs.</p>}
@@ -202,14 +204,18 @@ export function ChatWorkCard({ quote, name, waiting, onOpenMarket, job: worked }
         {preview !== null && preview.links.map(link => <p key={link} className="market-delivery-address" style={{ overflowWrap: "anywhere" }}>Result file {link}</p>)}
       </DetailRows>
       {/* The step's own words while it goes through, as the job's row says them: never "taken" before the wallet's yes (0.1.23). */}
-      {phase.kind === "working" && <p className="market-muted" role="status">{sendingWords(quote.action, job.cleanup === true && quote.action === "release")}</p>}
-      {(phase.kind === "done" || takenSince) && <p className="chat-market-done" role="status">{later ?? (phase.kind === "done" ? phase.words : JOB_TAKEN)} <button type="button" className="market-link" onClick={() => openWorkJob(quote, onOpenMarket)}>Follow it in Market</button></p>}
+      <p className={phase.kind === "working" ? "market-muted" : "market-sr"} role="status">
+        {phase.kind === "working" && sendingWords(quote.action, job.cleanup === true && quote.action === "release")}
+      </p>
+      <ChatOutcome text={phase.kind === "done" ? later ?? phase.words : takenSince ? later ?? JOB_TAKEN : undefined}>
+        <button type="button" className="market-link" onClick={() => openWorkJob(quote, onOpenMarket)}>Follow it in Market</button>
+      </ChatOutcome>
       {phase.kind === "failed" && !takenSince && <p className={waiting ? "market-error" : "market-muted"} role={waiting ? "alert" : undefined}>{phase.message}</p>}
-      {waiting && phase.kind !== "done" && phase.kind !== "working" && (expired ? <LapsedPrice quote={quote} /> : (
+      {waiting && phase.kind !== "done" && phase.kind !== "working" && (expired ? <LapsedPrice quote={quote} announce={quote.expiresAt > shownAt} /> : (
         <div className="market-actions">
-          <button type="button" className="market-button market-button-primary" disabled={!guard.settled || expired || cut} onClick={() => void answer(true)}
+          <button type="button" className="market-button market-button-primary" ref={focusOnLoss(heading)} disabled={!guard.settled || expired || cut} onClick={() => void answer(true)}
             {...workPayment(title, quote, name, phase.kind === "failed")} />
-          <button type="button" className="market-button" disabled={!guard.settled || expired} onClick={() => void answer(false)}>Decline</button>
+          <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={!guard.settled || expired} onClick={() => void answer(false)}>Decline</button>
           <CardReadyNote guard={guard} />
         </div>
       ))}
@@ -226,6 +232,7 @@ export function ChatSetupCard({ card, waiting, chatId, onOpenMarket }: {
   readonly onOpenMarket: () => void;
 }): ReactNode {
   const guard = useCardGuard();
+  const heading = useRef<HTMLParagraphElement>(null);
   const id = setupCardId(card);
   const [phase, setPhase] = useState<Phase>(() => phaseOf(id));
   const total = card.funding ? moneyText(card.funding.totalFromMain) : null;
@@ -259,7 +266,7 @@ export function ChatSetupCard({ card, waiting, chatId, onOpenMarket }: {
   const preparing = card.preparing === true || phase.kind === "working";
   return (
     <article className="market-approval chat-market-card" data-chat-market-card={chatId} tabIndex={-1} aria-label={`Set up ${card.name} to take work`}>
-      <p className="market-approval-ask"><strong>{card.paid ? (card.funding ? `Set up ${card.paid.name} for paid jobs, and ${card.name} to take work` : `Set up ${card.paid.name} for paid jobs`) : `Set up ${card.name} to take work`}</strong></p>
+      <p ref={heading} tabIndex={-1} className="market-approval-ask"><strong>{card.paid ? (card.funding ? `Set up ${card.paid.name} for paid jobs, and ${card.name} to take work` : `Set up ${card.paid.name} for paid jobs`) : `Set up ${card.name} to take work`}</strong></p>
       {card.paid ? (
         <>
           <p className="market-muted">After your yes, this runs in Settings &gt; Market, the same steps you would take there:</p>
@@ -275,8 +282,12 @@ export function ChatSetupCard({ card, waiting, chatId, onOpenMarket }: {
       {total !== null && <p className="chat-market-total">Moves {total} from your main balance</p>}
       <Lines lines={lines} />
       {card.funding && <DetailRows rows={quoteDetailRows(card.funding)}><p className="market-muted">Quote expires {whenWords(card.funding.expiresAt)}.</p></DetailRows>}
-      {preparing && phase.kind !== "done" && <p className="market-muted" role="status">Preparing the room</p>}
-      {phase.kind === "done" && <p className="chat-market-done" role="status">{phase.words} <button type="button" className="market-link" onClick={onOpenMarket}>Open Market</button></p>}
+      <p className={preparing && phase.kind !== "done" ? "market-muted" : "market-sr"} role="status">
+        {preparing && phase.kind !== "done" && "Preparing the room"}
+      </p>
+      <ChatOutcome text={phase.kind === "done" ? phase.words : undefined}>
+        <button type="button" className="market-link" onClick={onOpenMarket}>Open Market</button>
+      </ChatOutcome>
       {phase.kind === "failed" && <p className={waiting ? "market-error" : "market-muted"} role={waiting ? "alert" : undefined}>{phase.message}</p>}
       {card.problem !== undefined && !preparing && phase.kind === "asking" && <p className="market-error" role="alert">{card.problem}</p>}
       {card.paid?.signIn === true && waiting && !preparing && <SetupSignIn card={card} />}
@@ -284,11 +295,11 @@ export function ChatSetupCard({ card, waiting, chatId, onOpenMarket }: {
       {waiting && phase.kind !== "done" && !preparing && (
         <div className="market-actions">
           {!card.outcomeUnknown && (
-            <button type="button" className="market-button market-button-primary" disabled={!guard.settled || short} onClick={() => void answer(true)}>
+            <button type="button" className="market-button market-button-primary" ref={focusOnLoss(heading)} disabled={!guard.settled || short} onClick={() => void answer(true)}>
               {card.problem !== undefined || phase.kind === "failed" ? "Retry" : "Approve worker setup"}
             </button>
           )}
-          <button type="button" className="market-button" disabled={!guard.settled} onClick={() => void answer(false)}>{card.outcomeUnknown ? "Dismiss" : "Decline"}</button>
+          <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={!guard.settled} onClick={() => void answer(false)}>{card.outcomeUnknown ? "Dismiss" : "Decline"}</button>
           <CardReadyNote guard={guard} />
         </div>
       )}

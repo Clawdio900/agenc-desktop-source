@@ -18,6 +18,7 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 
+import { waitForAppSignature } from "./macAppSignature.js";
 import { spawnPathEnv } from "./daemon/cli.js";
 import { withoutAiKeys } from "./providerEnvOverrides.js";
 
@@ -84,6 +85,7 @@ const defaultExec = async (
   args: readonly string[],
   timeoutMs: number,
 ): Promise<string> => {
+  if (waitForAppSignature) await waitForAppSignature();
   const { stdout } = await run(command, [...args], {
     timeout: timeoutMs,
     maxBuffer: 8 * 1024 * 1024,

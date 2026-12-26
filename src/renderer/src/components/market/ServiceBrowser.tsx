@@ -13,14 +13,15 @@ import { MarketTicker } from "./MarketTicker.js";
 import { ServiceSummary, ServiceDetails, ServiceMeta, categoryLabel, hireable } from "./ServiceDetails.js";
 import { ServiceIdentity } from "./ServiceIdentity.js";
 import { ServiceFilters } from "./ServiceFilters.js";
-import { MarketSelect } from "./parts.js";
+import { MarketSelect, useFocusBack } from "./parts.js";
 import { SERVICES_PAGE } from "./discoveryPages.js";
 import { HIRE_STALE_MS, type ServiceSearch } from "./useServices.js";
 
 export interface ServiceBrowserProps {
   readonly shown?: boolean;
   readonly inquiryFor?: (agentId: string) => InquiryClient;
-  readonly walletScope: string;
+  /** The public list is available before a wallet is attached. */
+  readonly walletScope: string | null;
   readonly search: ServiceSearch;
   readonly agents: readonly AgentView[];
   readonly main?: WalletOverview["main"];
@@ -41,7 +42,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
   supportsListingAgreement?: boolean;
   Post: typeof PostRequestForm;
 }) {
-  inquiryFor ??= walletScope.startsWith("mainnet:") ? connectedInquiries : undefined;
+  inquiryFor ??= walletScope?.startsWith("mainnet:") ? connectedInquiries : undefined;
   const journal = usePurchaseJournal(walletScope);
   const [agreement, selectAgreement] = useState<ListingAgreement>();
   const [openListing, setOpenListing] = useState<string | null>(null);
@@ -54,7 +55,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
   const viewListing = (id: string) => {
     search.setFilters(navigationFilters);
     search.setQuery(id);
-    setOpenListing(id);
+    setOpenListing(journal ? id : null);
     setShowFilters(false);
   };
   const viewProvider = (provider: string) => {
@@ -65,19 +66,19 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
   };
   /** The request form, open with what the person had typed so far. */
   const [posting, setPosting] = useState<string | null>(null);
-  const list = usePostList(walletScope, shown && !journal.pending, journal, refresh, saved => {
-    journal.postMoved(saved);
+  const list = usePostList(walletScope, shown && !journal?.pending, journal, refresh, saved => {
+    journal?.postMoved(saved);
     setPosting("");
   });
-  const hasPost = journal.hasPost || list.rows.some(row => !row.posted) || !!list.pending;
+  const hasPost = journal?.hasPost || list?.rows.some(row => !row.posted) || !!list?.pending;
   useEffect(() => {
     // A search can prefill the form once. After a decision only the saved
     // fields, if any, can open it again.
-    if (journal.pending) {
+    if (journal?.pending) {
       setPosting(null);
       setOpenListing(null);
     } else if (hasPost && shown) return whenMarketShown(() => setPosting(""));
-  }, [hasPost, journal.pending, shown]);
+  }, [hasPost, journal?.pending, shown]);
   const post = (text: string): void => {
     setOpenListing(null);
     setPosting(text);
@@ -88,6 +89,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
     hold(openListing);
     return () => hold(null);
   }, [hold, openListing]);
+  const keep = useFocusBack(loadingMore);
   const now = useNow(15_000);
   const feeText = marketDollars(fee);
   const asked = query.trim();
@@ -97,21 +99,8 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
     ),
   );
 
-  if (journal.pending) {
-    const id = journal.pending;
-    return <PurchaseRecovery key={id} shown={shown} scope={walletScope} id={id} keep={() => journal.keep(id)} finish={async (job, unfunded) => {
-      await journal.clear(id, unfunded);
-      if (job) onHired(job);
-    }} />;
-  }
-  return (
+  const controls = (
     <>
-      {journal.checks.map(check => <PurchaseSetAside key={check.id} check={check} shown={shown}
-        scope={walletScope} finish={async job => {
-          await journal.finishCheck(check.id);
-          if (job) onHired(job);
-        }} />)}
-      <PostedLine list={list} onJobs={onJobs} />
       <div className="market-hire-top">
         <div className="market-search">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -130,13 +119,31 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
           {filterCount ? `Filters (${filterCount})` : "Filters"}
         </button>
         {posting === null && (
-          <button type="button" className="market-button market-button-primary" onClick={() => post("")}>Post a request</button>
+          <button type="button" className="market-button market-button-primary" disabled={!journal || !!journal.pending} onClick={() => post("")}>Post a request</button>
         )}
       </div>
       {showFilters && <ServiceFilters filters={search.filters} apply={(filters) => {
         search.setFilters(filters);
         setShowFilters(false);
       }} />}
+    </>
+  );
+  if (walletScope && journal?.pending) {
+    const id = journal.pending;
+    return <>{controls}<PurchaseRecovery key={id} shown={shown} scope={walletScope} id={id} keep={() => journal.keep(id)} finish={async (job, unfunded) => {
+      await journal.clear(id, unfunded);
+      if (job) onHired(job);
+    }} /></>;
+  }
+  return (
+    <>
+      {controls}
+      {walletScope && journal?.checks.map(check => <PurchaseSetAside key={check.id} check={check} shown={shown}
+        scope={walletScope} finish={async job => {
+          await journal.finishCheck(check.id);
+          if (job) onHired(job);
+        }} />)}
+      {list && <PostedLine list={list} onJobs={onJobs} />}
       {search.pending && <p className="market-muted" role="status">More services may match as their details load.</p>}
       {search.recordsUnavailable && <p className="market-muted" role="status">
         Some service records could not be checked. <button type="button" className="market-link" onClick={search.reload}>Search again</button>
@@ -150,10 +157,10 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
           ? `Job costs start at about ${feeText} on top of the price. Review the full quote before you hire.`
           : "Review the price, fees and payment terms before hiring."}
       </p>
-      {journal.error && <p className="market-error" role="alert">{journal.retry ? besideTryAgain(journal.error) : journal.error}
+      {journal?.error && <p className="market-error" role="alert">{journal.retry ? besideTryAgain(journal.error) : journal.error}
         {journal.retry && <> <button type="button" className="market-link" onClick={journal.retry}>Try again</button></>}
       </p>}
-      {posting !== null && journal.ready && (
+      {posting !== null && journal?.ready && list && (
         <Post main={main} offline={offline} rpcBusy={rpcBusy} usdcEnabled={usdcEnabled} key={journal.epoch + ":" + list.formVersion} list={list} initial={posting} form={journal.form("post")} shown={shown} paused={journal.busy}
           confirm={(_id, revision, press) => journal.confirm(press, "post", revision)} refresh={refresh} onCancel={() => setPosting(null)}
           onPosted={(job) => {
@@ -182,7 +189,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
             <div className="market-actions">
               <button type="button" className="market-button" onClick={() => { search.setQuery(""); search.setFilters({}); setShowFilters(false); }}>Show everything</button>
               {posting === null && asked.length > 0 && (
-                <button type="button" className="market-button market-button-primary" onClick={() => post(asked)}>Post a request</button>
+                <button type="button" className="market-button market-button-primary" disabled={!journal} onClick={() => post(asked)}>Post a request</button>
               )}
             </div>
           )}
@@ -197,7 +204,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
         <ul className="market-services">
           {services.map((service) => {
             const slot = "hire:" + service.listing;
-            const confirmHire: Parameters<typeof HireForm>[0]["confirm"] = (id, revision, press) =>
+            const confirmHire: Parameters<typeof HireForm>[0]["confirm"] | undefined = journal ? (id, revision, press) =>
               journal.confirm(press, slot, revision, async () => {
                 const result = await marketCall("approvals.outcome", { approvalId: id }).catch(error => {
                   // This was only a listing check. A failed read leaves Refresh available.
@@ -208,7 +215,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
                   search.reload();
                   throw new MarketError("PRICE_CHANGED", "The listing terms changed. Refresh the quote and review the payout.");
                 }
-              });
+              }) : undefined;
             const open = openListing === service.listing;
             const selected = open && agreement?.question.message.listing === service.listing ? agreement : undefined;
             const buyer = selected && agents.find(a => a.address === selected.question.message.buyer);
@@ -241,7 +248,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
                       ? "Set a delivery period on Home so buyers can hire this service."
                       : "The seller must set a delivery period before you can hire this service."}</span>}
                     <button type="button" className={`market-button${open ? "" : " market-button-primary"}`} aria-expanded={open}
-                      onClick={() => { selectAgreement(undefined); setOpenListing(open ? null : service.listing); }}>
+                      disabled={!journal && hireable(service) && !open} onClick={() => { selectAgreement(undefined); setOpenListing(open ? null : service.listing); }}>
                       {open ? "Close" : hireable(service) ? "Hire" : "View details"}
                     </button>
                   </div>
@@ -250,7 +257,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
                   {service.state && service.state !== "active" && <p className="market-muted">This listing is {service.state}.</p>}
                   <ServiceDetails service={service} inquiries={inquiries} /><ServiceIdentity service={service} onProvider={viewProvider} />
                 </div>}
-                {open && journal.ready && hireable(service) && (selected && buyer && !supportsListingAgreement
+                {open && journal?.ready && confirmHire && hireable(service) && (selected && buyer && !supportsListingAgreement
                   ? <InquiryCheckout agreement={selected} service={service} inquiries={inquiries} buyer={buyer} maxPriceCents={search.filters.maxPriceCents}
                       key={journal.epoch} shown={shown} paused={journal.busy} form={journal.form(slot)}
                       confirm={confirmHire} onHired={onHired} /> :
@@ -282,7 +289,7 @@ export function ServiceBrowser({ shown = true, offline, rpcBusy, usdcEnabled, wa
         </ul>
         {search.nextOffset < total && (
           <div className="market-more">
-            <button type="button" className="market-button" disabled={loadingMore} onClick={search.more}>
+            <button type="button" className="market-button" disabled={loadingMore} onClick={event => { keep(event); search.more(); }}>
               {loadingMore ? "Loading…" : `Show ${Math.min(SERVICES_PAGE, total - search.nextOffset)} more`}
             </button>
             <span className="market-muted">Showing {services.length} of {total}</span>
@@ -346,7 +353,7 @@ function ProviderQuestions({ service, agents, preferred, inquiryFor, selected }:
           setSaved(result.ok ? "Preference saved for the next room check." : result.error.message);
         } catch { setSaved("The preference could not be saved."); }
       }}>{enabled ? "Accept public questions" : "Pause new questions"}</button>)}
-      {saved && <p className="market-muted" role="status">{saved}</p>}
+      <p className={saved ? "market-muted" : "market-sr"} role="status">{saved}</p>
     </div>}
     <ListingInquiry identity={identity} address={buyer.address} client={client} snapshot={service.availability?.heartbeat} lastReport={service.lastReport}
       hireable={hireable(service)} onSelect={selected} />

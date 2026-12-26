@@ -80,6 +80,8 @@ export interface CountedMarketOptions {
   readonly find?: (params: Record<string, unknown>, answer: () => Promise<unknown>) => Promise<unknown>;
   /** The pretend Market on real money's network, as for a person who has a wallet. Practice money unless set. */
   readonly mainnet?: boolean;
+  /** Hold the wallet until the test sends a host update. */
+  readonly starting?: boolean;
 }
 
 /**
@@ -101,6 +103,7 @@ export async function mountCountedMarket(start: WalletMood = "answers", options:
     marketSetNetwork: (next: "mainnet") => Promise<unknown>;
   };
   if (options.mainnet) await api.marketSetNetwork("mainnet");
+  if (options.starting) (dom.window as unknown as { __mockMarketStatus(status: string): void }).__mockMarketStatus("starting");
   let mood = start;
   /** How long each request takes in the "late" mood. */
   let lateMs = 45_000;

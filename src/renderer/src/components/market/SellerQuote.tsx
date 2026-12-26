@@ -1,3 +1,5 @@
+import { followOperation } from "../../marketSubmissions.js";
+import { focusOnLoss } from "./marketFocus.js";
 import { useEffect, useRef, useState } from "react";
 import type { EarnFundingQuote, Money } from "../../../../vendor/agenc-wallet/types.js";
 import type { SellerOfferInput } from "../../../../vendor/agenc-wallet/protocol.js";
@@ -266,14 +268,14 @@ export function useSellerReview(agentId: string, run: (work: () => Promise<unkno
       try {
         const fundingQuoteId = quote.quoteId;
         if ("offer" in action) {
-          await marketCall("earn.offer", {
+          await followOperation("earn.offer", fundingQuoteId, "Service", () => marketCall("earn.offer", {
             agentId,
             offerId: action.offerId,
             fundingQuoteId,
             offer: { ...action.offer, price: quote.offerPrice?.mint ? {mint:quote.offerPrice.mint, decimals:6, units:quote.offerPrice.units!} : { lamports: quote.offerPrice!.lamports } },
-          });
+          }));
         } else {
-          await setEarning(agentId, true, action.minPayCents, fundingQuoteId);
+          await followOperation("earn.set", fundingQuoteId, "Agent setup", () => setEarning(agentId, true, action.minPayCents, fundingQuoteId));
         }
       } catch (error) {
         if (error instanceof MarketError && error.code === "NOT_ENOUGH_MONEY")
@@ -304,10 +306,12 @@ export function useSellerReview(agentId: string, run: (work: () => Promise<unkno
 }
 
 export function SellerReviewCard({
+  origin,
   flow,
   agentName,
   disabled,
 }: {
+  origin?: React.RefObject<HTMLElement | null>;
   flow: ReturnType<typeof useSellerReview>;
   agentName: string;
   disabled: boolean;
@@ -315,15 +319,19 @@ export function SellerReviewCard({
   const card = useRef<HTMLElement>(null);
   const quoteId = flow.review?.quote.quoteId;
   useEffect(() => {
-    if (quoteId) card.current?.focus();
-  }, [quoteId]);
+    if (quoteId && origin?.current && document.activeElement === origin.current)
+      card.current?.focus({ preventScroll: true });
+  }, [quoteId, origin]);
   if (!flow.review) return null;
   const { action, quote } = flow.review;
   const title = "offer" in action ? action.offer.name : "Turn on Earns";
   const short = quote.shortfall && quote.shortfall.lamports !== "0" ? quote.shortfall : null;
   return (
     <section
-      ref={card}
+      ref={node => {
+        card.current = node;
+        if (origin) return focusOnLoss(origin)(node);
+      }}
       tabIndex={-1}
       className="market-approval market-seller-review"
       aria-label="Review seller funding"
@@ -348,22 +356,22 @@ export function SellerReviewCard({
         </p>
       )}
       <p>Quote expires at {new Date(quote.expiresAt).toLocaleTimeString()}.</p>
-      {flow.message && <p role="status">{flow.message}</p>}
+      <p className={flow.message ? undefined : "market-sr"} role="status">{flow.message}</p>
       <div className="market-actions">
         <button
           type="button"
           className="market-button market-button-primary"
-          disabled={disabled}
+          ref={focusOnLoss(card, origin)} disabled={disabled}
           onClick={() => flow.confirm()}
         >
           {short ? "Refresh quote" : "Approve and continue"}
         </button>
         {!short && usdcMissingNote(quote) !== null && (
-          <button type="button" className="market-button" disabled={disabled} onClick={() => flow.confirm(true)}>
+          <button type="button" className="market-button" ref={focusOnLoss(card, origin)} disabled={disabled} onClick={() => flow.confirm(true)}>
             Refresh quote
           </button>
         )}
-        <button type="button" className="market-button" disabled={disabled} onClick={flow.cancel}>
+        <button type="button" className="market-button" ref={focusOnLoss(card, origin)} disabled={disabled} onClick={flow.cancel}>
           Cancel
         </button>
       </div>

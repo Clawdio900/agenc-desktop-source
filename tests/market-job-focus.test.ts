@@ -14,7 +14,10 @@ const delivered = (id: string, title: string) => ({
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-it("moves the focus to the job another tab asked for, and leaves it alone when nobody asks", async () => {
+it.each([
+  ["moves the focus to the job another tab asked for, and leaves it alone when nobody asks", false],
+  ["leaves typing alone when the requested job arrives late", true],
+] as const)("%s", async (_, typing) => {
   const dom = installMiniDom();
   dom.window.agenc = { timeline: true, marketCall: async () => ({ ok: false, error: { code: "NETWORK", message: "Not now." } }) };
   Object.assign(dom.window, { setInterval, clearInterval });
@@ -31,9 +34,15 @@ it("moves the focus to the job another tab asked for, and leaves it alone when n
   try {
     await draw(null);
     expect(dom.document.activeElement).toBe(dom.document.body);
+    const field = dom.document.body.appendChild(dom.document.createElement("input"));
+    if (typing) field.focus();
     await draw("job_2");
+    expect(seen).toHaveBeenCalledOnce();
+    if (typing) {
+      expect(dom.document.activeElement === field).toBe(true);
+      return;
+    }
     expect(dom.document.activeElement.textContent).toContain("Logo ideas");
     expect(dom.document.activeElement.getAttribute("aria-expanded")).toBe("true");
-    expect(seen).toHaveBeenCalledOnce();
   } finally { await act(async () => root.unmount()); }
 });

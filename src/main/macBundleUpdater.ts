@@ -87,7 +87,7 @@ export interface MacBundleUpdaterOptions {
   readonly launch: LaunchSnapshot;
   readonly pid: number;
   /** Resolve the packaged standalone Node only when installing. */
-  readonly helperRuntime: () => string;
+  readonly helperRuntime: () => string | Promise<string>;
   readonly inspector: string;
   readonly profile: string;
   /** updates.log, which the helper appends to. */
@@ -219,7 +219,7 @@ export class MacBundleUpdater extends DownloadPageUpdater {
       profile: this.mac.profile, inspector: this.mac.inspector,
       log: this.mac.logFile, waitExitMs: 120_000, confirmMs: 120_000, graceMs: 15_000, busyWaitMs: 30_000,
     };
-    const helper = await (this.mac.startHelper ?? startRelaunchHelper)({ runtime: this.mac.helperRuntime(), parameters });
+    const helper = await (this.mac.startHelper ?? startRelaunchHelper)({ runtime: await this.mac.helperRuntime(), parameters });
     this.mac.log?.info(`relaunching into ${staged.version}: helper ${helper} waits for pid ${this.mac.pid} to quit, ` +
       `then starts ${join(install.bundle, install.executable)} with the same ${parameters.argv.length} argument(s) and ` +
       `${Object.keys(parameters.env).length} environment variable(s)`);

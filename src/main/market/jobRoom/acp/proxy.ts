@@ -47,6 +47,7 @@ class Lost extends Problem {}
 interface Limits {
   /** The seller's model and effort. Without one the agent goes by what it starts with. */
   choice?: PaidModelChoice | undefined;
+  requiresFile?: boolean;
   patienceMs?: number;
   /** How long the provider may say nothing. Else it goes by the effort (`silenceMs`). */
   silenceMs?: number;
@@ -111,6 +112,7 @@ export function roomModelProxy(
   let problem: string | null = null;
   const answers = new Set<string>();
   let lastAnswer: string | null = null;
+  let fileAnswer: string | undefined;
   let ticket: { id: string; command: string } | null = null;
   /** The provider's answer to a request of the room that is still on its way. */
   let pending: Promise<ModelAnswer> | null = null;
@@ -175,7 +177,8 @@ export function roomModelProxy(
     let request = api.request(history.write(api, turns), offered);
     let bytes = Buffer.byteLength(JSON.stringify(request));
     const ran = turns.at(-1)?.result;
-    if (ran !== undefined && nearlyOver(id, choice, bytes, left(), last, end - now())) {
+    const closing = ran !== undefined && nearlyOver(id, choice, bytes, left(), last, end - now());
+    if (closing) {
       history.tell(ran, NEARLY_OVER);
       request = api.request(history.write(api, turns), offered);
       bytes = Buffer.byteLength(JSON.stringify(request));
@@ -220,6 +223,7 @@ export function roomModelProxy(
     record(true);
     if (answer.text === null) throw new Problem(provider + "'s answer was cut short or held something the room does not take");
     if (answer.calls.length ? !offered : !answer.text.trim()) throw new Problem(provider + "'s answer held nothing the room can use");
+    fileAnswer = closing && !answer.calls.length ? answer.text : undefined;
     return answer;
   }
 
@@ -292,6 +296,7 @@ export function roomModelProxy(
       return command;
     },
     matchesAnswer: (text: string) => isPiRoomAgent(id) ? lastAnswer === fingerprint(text) : answers.has(fingerprint(text)),
+    isFileAnswer: (text: string) => messages ? messages.isFileAnswer(text) : fileAnswer === text,
     finished: () => completed && !busy && !failed && live(),
     loginRefused: () => messages?.loginRefused() ?? refused,
     costUsd: () => spent() / TICKS_PER_DOLLAR,

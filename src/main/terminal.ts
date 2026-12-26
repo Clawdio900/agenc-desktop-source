@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, win32 } from "node:path";
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import type { IPty } from "node-pty";
+import { waitForAppSignature } from "./macAppSignature.js";
 import { spawnPathEnv } from "./daemon.js";
 import { marketRpcEnvironment } from "./marketRpcVariable.js";
 import { startWithoutInheritedDescriptors } from "./inheritedDescriptors.js";
@@ -662,7 +663,14 @@ export function registerTerminalIpc(host: TerminalHost, updateWorkGate?: UpdateW
     const owner = ownerForWindow?.(win.id) ?? null;
     // The person opened this tab: their environment, whole.
     const start = () => host.start(win.id, id, owner?.cwd ?? cwd, cols, rows, owner, undefined, undefined, marketRpcEnvironment());
-    return updateWorkGate ? updateWorkGate.run(async () => start()) : start();
+    const open = async () => {
+      if (waitForAppSignature) {
+        await waitForAppSignature();
+        if (windowFor(event) !== win) throw new Error("Untrusted terminal sender.");
+      }
+      return start();
+    };
+    return updateWorkGate ? updateWorkGate.run(open) : waitForAppSignature ? open() : start();
   });
   ipcMain.handle("agenc:terminalList", event => host.listForWindow(windowFor(event).id));
   ipcMain.handle("agenc:terminalAttach", (event, { id, cols, rows }: { id: string; cols: number; rows: number }) =>

@@ -11,6 +11,7 @@
  * Only how things look and where they sit lives here: every approval, quote,
  * check and idempotency key stays in the card that owns it.
  */
+import { operations, submission, useSubmissions, failedSubmissions } from "../../marketSubmissions.js";
 import { jobTitle } from "../../../../shared/jobTitle.js";
 import { MarketBoundary } from "./MarketBoundary.js";
 import { useId, useState, type ReactNode } from "react";
@@ -25,7 +26,7 @@ import { BusinessRestore } from "./BusinessRestore.js";
 import { InboxDetails, inboxLine } from "./JobInbox.js";
 import { WorkApproval } from "./MarketWorkerJobs.js";
 import { useWorkQuote, workNeedsAnswer, workSlot } from "./workQuoteExpiry.js";
-import { ApprovalCard, LapsedPrice, OfferAskCard } from "./parts.js";
+import { ApprovalCard, LapsedPrice, OfferAskCard, useFocusBack } from "./parts.js";
 import { shortApprovalCard } from "./chatCardWords.js";
 import { disputeNeed, jobStatusText } from "./turnDown.js";
 import { lastTryWords } from "./roomResultWords.js";
@@ -156,6 +157,7 @@ function recoveryRow(state: RecoveryView, open: (link: JobLink) => void, refresh
 function KeepEarnsOff({ row, refresh }: { readonly row: EarnsNotBackRow; readonly refresh: () => void }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const keep = useFocusBack(busy);
   const keepOff = (): void => {
     setBusy(true);
     setProblem(null);
@@ -166,7 +168,7 @@ function KeepEarnsOff({ row, refresh }: { readonly row: EarnsNotBackRow; readonl
   return (
     <div className="market-wait-earns">
       <p>Switch its Earns on in Home to take paid jobs again, or keep them off.</p>
-      <button type="button" className="market-button" disabled={busy} onClick={keepOff}>Keep Earns off</button>
+      <button type="button" className="market-button" disabled={busy} onClick={event => { keep(event); keepOff(); }}>Keep Earns off</button>
       {problem !== null && <p className="market-error" role="alert">{problem}</p>}
     </div>
   );
@@ -222,8 +224,8 @@ export function waitingInbox(
     const once = `${row.role}:${row.jobId}:${row.event}`;
     if (seen.has(once)) return false;
     seen.add(once);
-    // A delivery and a turn-down to dispute have their own rows already.
-    if (row.event === "review") return job?.status !== "delivered";
+    // A delivery has its own row. An older inbox can still ask about one already answered.
+    if (row.event === "review") return !job || !["delivered", "paid", "refunded", "changes_requested", "in_review"].includes(job.status);
     if (row.event === "dispute") return job === undefined || disputeNeed(job, now) === null;
     if (job === undefined || job.status === "waiting" || job.status === "starting" || job.status === "needs_approval") return false;
     return job.status === "in_review" || job.status === "problem";
@@ -259,6 +261,10 @@ export function waitingRows({ data, names, now, onDecide, onDecideOffer, onLook,
   readonly onHome?: () => void;
 }): WaitingRow[] {
   const rows: WaitingRow[] = [];
+  for (const op of operations()) if (op.failure) rows.push({
+    key: op.key, title: op.title, meta: [], note: op.failure,
+    action: { label: "Check on Home", run: () => { onHome(); refresh(); } },
+  });
   if (data.recovery?.requiresConsent) rows.push(recoveryRow(data.recovery, open, refresh));
   for (const card of data.workerSetup ?? []) rows.push(setupRow(card, refresh));
   for (const approval of data.approvals) rows.push(approvalRow(approval, (approve) => onDecide(approval.id, approve)));
@@ -266,7 +272,13 @@ export function waitingRows({ data, names, now, onDecide, onDecideOffer, onLook,
   for (const ask of (data.offerAsks ?? []).filter((entry) => entry.underWay !== true)) rows.push(offerRow(ask, (approve) => onDecideOffer(ask.id, approve, ask.quote?.quoteId)));
   for (const quote of data.workAsks ?? []) rows.push(workRow(quote, names.get(quote.agentId) ?? quote.agentId, refresh, onNotice));
   for (const row of data.earnsNotBack ?? []) rows.push(earnsRow(row, onHome, refresh));
-  const delivered = data.buying.filter((entry) => entry.status === "delivered");
+  for (const { job, failure } of failedSubmissions([...data.buying, ...data.working])) {
+    rows.push({
+      key: `check:${job.id}`, title: jobTitle(job.title), meta: [], note: failure,
+      action: { label: "Check job", run: () => onLook(job) },
+    });
+  }
+  const delivered = data.buying.filter((entry) => entry.status === "delivered" && !submission(entry));
   // rt14-c: the wallet names the main balance "", so what the person ordered is not "for your agent".
   const whose = (job: JobView) => job.agentId === "" ? "For you" : `For ${names.get(job.agentId) ?? "your agent"}`;
   for (const job of delivered) {
@@ -285,6 +297,7 @@ export function waitingRows({ data, names, now, onDecide, onDecideOffer, onLook,
     });
   }
   for (const job of data.working) {
+    if (submission(job)) continue;
     const text = disputeNeed(job, now);
     if (text === null) continue;
     rows.push({
@@ -313,6 +326,21 @@ export function waitingRows({ data, names, now, onDecide, onDecideOffer, onLook,
   return rows;
 }
 
+// A wallet event can remove the row before or after the reply. Only the row
+// that still owns focus at removal hands it back to its tab.
+function returnToNotifications(row: HTMLLIElement | null) {
+  if (!row) return;
+  return () => {
+    if (!row.contains(document.activeElement)) return;
+    const tab = row.closest(".market-workspace")?.querySelector<HTMLElement>('[id="market-tab-notifications"]');
+    queueMicrotask(() => {
+      if (tab?.getAttribute("aria-selected") === "true" && document.contains(tab) && !document.contains(row)
+          && (!document.activeElement || document.activeElement === document.body || row.contains(document.activeElement)))
+        tab.focus({ preventScroll: true });
+    });
+  };
+}
+
 function Row({ row, open, onToggle }: { readonly row: WaitingRow; readonly open: boolean; readonly onToggle: () => void }) {
   const detailsId = useId();
   const { card, expired } = useWorkQuote<HTMLDivElement>(row.work, !!row.work);
@@ -322,7 +350,7 @@ function Row({ row, open, onToggle }: { readonly row: WaitingRow; readonly open:
   const opens = "details" in action;
   const body = opens ? action.details : row.more;
   return (
-    <li className={`market-wait-row market-need${open ? " open" : ""}`} aria-label={row.title}>
+    <li ref={returnToNotifications} className={`market-wait-row market-need${open ? " open" : ""}`} aria-label={row.title}>
       <div ref={card} className="market-wait-line" data-work={row.work ? "" : undefined}>
         <div className="market-wait-text">
           <strong>{row.title}</strong>
@@ -384,10 +412,12 @@ export function WaitingList({ rows }: { readonly rows: readonly WaitingRow[] }) 
 }
 
 /** The tab badge and inbox use the very same rows, including expired work. */
-export function useWaitingRows(props: Omit<Parameters<typeof waitingRows>[0], "now" | "names" | "data"> & { readonly data: MarketData }) {
+export function useWaitingRows(props: Omit<Parameters<typeof waitingRows>[0], "now" | "names" | "data"> & { readonly data: MarketData | null }) {
   const now = useNow();
+  useSubmissions();
+  if (!props.data) return { rows: [], count: 0 };
   const names = new Map(props.data.overview.agents.map((agent) => [agent.id, agent.name]));
-  const rows = waitingRows({ ...props, now, names });
+  const rows = waitingRows({ ...props, data: props.data, now, names });
   // As the list's heading and the sidebar count: `now` can be half a minute behind a card that ran out.
   return { rows, count: actionableCount(rows, Date.now()) };
 }

@@ -74,7 +74,7 @@ const REBUILDABLE = ["node_modules", "dist", "build", "out", "target", ".next", 
 export interface CheckpointServiceOptions {
   /** Where the index of checkpoints and the private stores live (app data). */
   readonly storageDirectory: string;
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env?: NodeJS.ProcessEnv | (() => Promise<NodeJS.ProcessEnv>);
   readonly now?: () => number;
   readonly limits?: Partial<CheckpointLimits>;
 }
@@ -208,8 +208,8 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
   const stateFile = path.join(storage, "checkpoints.json");
   const disabledHooks = path.join(storage, "no-hooks");
   // A checkpoint is made and read here only, so git gets no transport.
-  const baseEnv: NodeJS.ProcessEnv = guardedGitEnvironment(options.env ?? process.env, true);
-  Object.assign(baseEnv, {
+  const baseEnv = async () => ({
+    ...guardedGitEnvironment(typeof options.env === "function" ? await options.env() : options.env ?? process.env, true),
     LC_ALL: "C",
     GIT_AUTHOR_NAME: "AgenC", GIT_AUTHOR_EMAIL: "checkpoints@agenc.invalid",
     GIT_COMMITTER_NAME: "AgenC", GIT_COMMITTER_EMAIL: "checkpoints@agenc.invalid",
@@ -221,7 +221,7 @@ export function createCheckpointService(options: CheckpointServiceOptions): Chec
     await fs.mkdir(disabledHooks, { recursive: true, mode: 0o700 });
     const result = await runGit(["--no-pager", ...guardedGitOptions(disabledHooks), "-c", "core.quotePath=false",
       "-c", "core.autocrlf=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...store.args, ...args], {
-      cwd: store.root, env: { ...baseEnv, ...extra.env }, timeout: limits.timeoutMs,
+      cwd: store.root, env: { ...await baseEnv(), ...extra.env }, timeout: limits.timeoutMs,
     }).catch(() => { throw new CheckpointError(`Git could not run ${args[0]}.`); });
     if (!(extra.accepted ?? [0]).includes(result.code)) {
       throw new CheckpointError(`Git ${args[0]} failed: ${result.stderr.trim().split("\n").at(-1)?.slice(0, 200) ?? ""}`);

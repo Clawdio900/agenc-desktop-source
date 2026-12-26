@@ -177,6 +177,25 @@ describe("post-signing macOS verification", () => {
     expect(() => resolvePackagedWhisperEngine(f.options)).toThrow(/integrity/);
   });
 
+  it("reuses the app check while still checking the Whisper executable", () => {
+    const f = fixture();
+    for (const relative of ["_CodeSignature/CodeResources", "Info.plist", "MacOS/AgenC",
+      "Resources/agenc-core/node_modules/.agenc-node/bin/node"]) {
+      const file = join(f.appRoot, "Contents", relative);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "signed");
+    }
+    const signed = { ...f.options, verifyBundleSignature: true };
+    resolvePackagedWhisperEngine(signed);
+    signing.verify.mockReturnValueOnce({ status: 1 });
+    expect(() => resolvePackagedWhisperEngine(signed)).toThrow("Packaged Whisper code signature is invalid");
+    expect(signing.verify.mock.calls.map(call => call[1])).toEqual([
+      ["--verify", "--deep", "--strict", f.appRoot],
+      ["--verify", "--strict", f.executable],
+      ["--verify", "--strict", f.executable],
+    ]);
+  });
+
   it("does not skip signatures just because resourcesPath was supplied", () => {
     const f = fixture(); const { verifyBundleSignature: _fixtureOnly, ...options } = f.options;
     resolvePackagedWhisperEngine(options);

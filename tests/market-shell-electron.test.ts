@@ -699,7 +699,7 @@ describe("Market waiting for something", () => {
       expect(result.opening).toEqual({ spinners: 0, says: "opening market", mark: look });
       expect(result.searching).toEqual({ spinners: 0, says: "searching", mark: look });
       expect(result.searched).toEqual({ spinners: 0, says: null, mark: false });
-      expect(result.switching).toEqual({ spinners: 0, says: "switching to real money", mark: look });
+      expect(result.switching).toEqual({ spinners: 0, says: "leaving practice", mark: look });
     }, 60_000);
   }
 });

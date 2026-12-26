@@ -18,7 +18,7 @@ import type { ApprovalView, JobView, WorkerQuote } from "../../../../vendor/agen
 import { setupCardId, usdcMissingNote, type MarketOfferAsk, type MarketOfferOutcome, type WorkerSetupCard } from "../../../../shared/market.js";
 import { STILL_SAVING } from "../../../../shared/market.js";
 import { MarketError, readOfferOutcome, selectMarketJob, servicePaymentNote, useNow } from "../../market.js";
-import { approvalButton, CardReadyNote, hireMovesNow, RestartMarket, useCardGuard } from "./parts.js";
+import { approvalButton, CardReadyNote, hireMovesNow, RestartMarket, useCardGuard, ChatOutcome, ExpiredQuote, focusOnLoss } from "./parts.js";
 import { MarketTicker } from "./MarketTicker.js";
 import {
   briefReviewNote, chatOfCard, doneWords, elapsedWords, plannedSteps, POST_LIMIT_WORDS, requiredFileSettlementNote, shortApprovalCard, shortOfferCard, SLOW_STEP_MS, unpricedNote, type ShortCard,
@@ -449,6 +449,7 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
   readonly onOpenMarket: () => void;
 }): ReactNode {
   const guard = useCardGuard();
+  const heading = useRef<HTMLParagraphElement>(null);
   const ended = finished.get(ask.id);
   // A card drawn again (another chat and back, a reload) while its yes is under way picks up there: no buttons, the note,
   // and the outcome when the request ends.
@@ -556,13 +557,15 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
   }
   return (
     <article className="market-approval chat-market-card" data-chat-market-card={ask.id} tabIndex={-1} aria-label={`${ask.agentName} ${OFFER_ASKS[ask.kind](ask.name)}`}>
-      <p className="market-approval-ask"><strong>{ask.agentName}</strong> {OFFER_ASKS[ask.kind](ask.name)}</p>
+      <p ref={heading} tabIndex={-1} className="market-approval-ask"><strong>{ask.agentName}</strong> {OFFER_ASKS[ask.kind](ask.name)}</p>
       <ApprovalText prose className="market-request" text={ask.description} />
       <ShortFigures card={card} />
       {ask.roomSetup && <p className="market-muted">{ask.roomSetup.downloadBytes > 0 ? "Downloads the job room once. " : ""}Paid hires run in a sealed job room, away from your files.{ask.roomSetup.switchOn ? " Turns on Take jobs for this computer." : ""}</p>}
       {ask.funding?.approvalText != null && phase.kind === "asking" && <p className="market-warn">{ask.funding.approvalText}</p>}
       {phase.kind === "asking" && usdcMissingNote(ask.quote) !== null && <p className="market-warn">{usdcMissingNote(ask.quote)}</p>}
-      {stale && phase.kind === "asking" && <p className="market-muted">These figures are a few minutes old. Saying yes reads them again first.</p>}
+      <p className={stale && phase.kind === "asking" ? "market-muted" : "market-sr"} role="status">
+        {stale && phase.kind === "asking" && "These figures are a few minutes old. Saying yes reads them again first."}
+      </p>
       {/* What a yes makes public is said before every yes: while it is asked, and with a Retry while it still waits. Once
           done, the outcome says whether it is listed (0.1.19 rounds 2 and 3). */}
       <Details card={card}>{ask.note !== null && <p className="market-muted">{ask.note}</p>}{(phase.kind === "asking" || (phase.kind === "failed" && waiting)) && <p className="market-muted">Anyone can read its name, description and price.</p>}</Details>
@@ -573,12 +576,9 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
           <RestartMarket />
         </>
       )}
-      {phase.kind === "done" && (
-        <p className="chat-market-done" role="status">
-          {phase.words}{" "}
-          <button type="button" className="market-link" onClick={onOpenMarket}>{ask.kind === "new" || ask.kind === "back" ? "See the service in Market" : "Open Market"}</button>
-        </p>
-      )}
+      <ChatOutcome text={phase.kind === "done" ? phase.words : undefined}>
+        <button type="button" className="market-link" onClick={onOpenMarket}>{ask.kind === "new" || ask.kind === "back" ? "See the service in Market" : "Open Market"}</button>
+      </ChatOutcome>
       {phase.kind === "failed" && (
         <>
           <Steps steps={steps} current={phase.reached} since={Date.now()} failedAt={phase.reached} />
@@ -589,12 +589,12 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
       {phase.kind !== "done" && (waiting || phase.kind === "working") && (
         <div className="market-actions">
           {phase.kind !== "working" && (
-            <button type="button" className="market-button market-button-primary" disabled={!guard.settled || unpriced || ask.preparingRoom === true} onClick={() => void yes()}>
+            <button type="button" className="market-button market-button-primary" ref={focusOnLoss(heading)} disabled={!guard.settled || unpriced || ask.preparingRoom === true} onClick={() => void yes()}>
               {unpriced ? "Cost unavailable" : phase.kind === "failed" ? "Retry" : OFFER_YES[ask.kind]}
             </button>
           )}
           {(phase.kind !== "working" || ask.preparingRoom === true) && (
-            <button type="button" className="market-button" disabled={!guard.settled} onClick={() => void no()}>
+            <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={!guard.settled} onClick={() => void no()}>
               {ask.preparingRoom ? "Cancel setup" : "No thanks"}
             </button>
           )}
@@ -616,6 +616,7 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
   readonly onOpenMarket: () => void;
 }): ReactNode {
   const guard = useCardGuard();
+  const heading = useRef<HTMLParagraphElement>(null);
   const ended = finished.get(approval.id);
   const [phase, setPhase] = useState<Phase>(ended ? (ended.ok ? { kind: "done", words: ended.words } : { kind: "failed", message: ended.words, code: null, reached: 0 }) : { kind: "asking" });
   const now = useNow(1000);
@@ -661,7 +662,7 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
   }
   return (
     <article className="market-approval chat-market-card" data-chat-market-card={approval.id} tabIndex={-1} aria-label={`${approval.agentName} ${what}`}>
-      <p className="market-approval-ask"><strong>{approval.agentName}</strong> {what}</p>
+      <p ref={heading} tabIndex={-1} className="market-approval-ask"><strong>{approval.agentName}</strong> {what}</p>
       <ApprovalText prose className="market-request" text={approval.request} />
       <ShortFigures card={card} />
       {priceNote && <p className="market-muted">{priceNote}</p>}
@@ -672,18 +673,20 @@ export function ChatApprovalCard({ approval, waiting, job, onDecide, onOpenMarke
       {waiting && approval.spendLimitExceeded && <p className="market-warn">{POST_LIMIT_WORDS}</p>}
       <Details card={card}>{checks.length > 0 ? <ul className="market-acceptance">{checks.map((line, i) => <li key={i}>{line}</li>)}</ul> : null}</Details>
       {phase.kind === "working" && <Steps steps={steps} current={0} since={phase.since} />}
-      {phase.kind === "done" && <p className="chat-market-done" role="status">{later ?? phase.words} <button type="button" className="market-link" onClick={follow}>Follow it in Market</button></p>}
+      <ChatOutcome text={phase.kind === "done" ? later ?? phase.words : undefined}>
+        <button type="button" className="market-link" onClick={follow}>Follow it in Market</button>
+      </ChatOutcome>
       {phase.kind === "failed" && <p className={waiting ? "market-error" : "market-muted"} role={waiting ? "alert" : undefined}>{phase.message}</p>}
       {waiting && phase.kind !== "done" && phase.kind !== "working" && (
         <div className="market-actions">
           <button type="button" className="market-button market-button-primary market-purchase-decision"
             {...(priced ?? { children: "Cost unavailable" })}
-            disabled={!guard.settled || !priced || !approval.terms || approval.expiresAt <= now} onClick={() => void answer(true)} />
-          <button type="button" className="market-button" disabled={!guard.settled} onClick={() => void answer(false)}>No thanks</button>
+            ref={focusOnLoss(heading)} disabled={!guard.settled || !priced || !approval.terms || approval.expiresAt <= now} onClick={() => void answer(true)} />
+          <button type="button" className="market-button" ref={focusOnLoss(heading)} disabled={!guard.settled} onClick={() => void answer(false)}>No thanks</button>
           <CardReadyNote guard={guard} />
         </div>
       )}
-      {waiting && approval.expiresAt <= now && <p className="market-muted">This quote expired. Decline it and ask for a new quote.</p>}
+      {waiting && <ExpiredQuote key={approval.expiresAt} expiresAt={approval.expiresAt} now={now} />}
       {!approval.terms && <p className="market-muted">This quote came from an older version of AgenC. Decline it and ask for a new quote.</p>}
     </article>
   );

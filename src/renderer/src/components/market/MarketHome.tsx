@@ -1,3 +1,4 @@
+import { followOperation, openTransfer, transferKey, operations, dismissOperation, useSubmissions, SENT } from "../../marketSubmissions.js";
 import { TakeBackWarning } from "./TakeBackWarning.js";
 import { roomRehearsal, SupplierSettings } from "./SellerRoomFields.js";
 import { SellerRoomNote, sellerStuck } from "./SellerRoomNote.js";
@@ -17,7 +18,7 @@ import { sendingWords } from "./takeWords.js";
  * is behind "More", and most people never need it.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type {
   ActivityView,
   AgentView,
@@ -30,7 +31,7 @@ import { isOutsideAgentScope, receiptAmount, usdcUnits, validListingPeriod } fro
 import { UNREAD_BALANCE, balancesBusy, balanceUnread, dayText, dollarsText, marketBalanceTotal, marketCall, marketDollars, marketMessage, openTakeJobsSettings, parseDollars, serviceWords, timeAgo, type MarketData } from "../../market.js";
 import { CurrencyChoice, UsdcInput } from "./CurrencyChoice.js";
 import { exactAmount, formatUsd, parseUsdc, USDC_MINT } from "../../../../vendor/agenc-wallet/format.js";
-import { ActionError, CopyButton, DollarInput, MarketSelect, Sheet, isZero, plainDollars, useAction } from "./parts.js";
+import { ActionError, CopyButton, DollarInput, MarketSelect, Sheet, isZero, plainDollars, useAction, useFocusBack, MarketStatus, focusOnLoss } from "./parts.js";
 import { useOfferEditQuote } from "./offerEditQuote.js";
 import { QrCode } from "./QrCode.js";
 import { AgencLogo } from "../AgencLogo.js";
@@ -187,8 +188,14 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   const address = overview.main.address;
   // Use the shared feed's fresh overview. It coalesces requests and respects
   // wallet backoff. A queued read or a network failure is not a receipt.
+  const addId = useId();
+  const sendId = useId();
+  const addressHint = useId();
+  const sendTitle = useRef<HTMLSpanElement>(null);
+  const confirmation = useRef<HTMLParagraphElement>(null);
   const [checking, setChecking] = useState(false);
-  useEffect(() => { setChecking(false); }, [overview]);
+  const keep = useFocusBack(checking || balancesBusy(overview));
+  const [checked, setChecked] = useState("");
   useEffect(() => {
     if (!checking) return;
     const timeout = setTimeout(() => setChecking(false), 15_000);
@@ -201,6 +208,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   const target = to.trim();
   const confirming: Withdrawal | null = send.amount
     ? { kind: "withdraw", to: target, asset: "USDC", amount: { units: send.amount.units } } : withdrawal;
+  const sending = confirming !== null && !!openTransfer(transferKey(confirming));
   const own = target === address || overview.agents.some(agent => agent.address === target);
   const goodAddress = ADDRESS.test(target) && !own;
 
@@ -215,6 +223,10 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   const showUsdc = showsUsdc(overview, main) || waitsForUsdc(overview, main);
   const acceptsUsdc = showsUsdc(overview) || overview.capabilities?.includes("usdc-transfers");
   const balance = marketBalanceTotal(main);
+  useEffect(() => {
+    if (checking) setChecked(unread ? "Your balance is unavailable." : "Your balance is " + (balance ?? receiptAmount(main.balance)) + ".");
+    setChecking(false);
+  }, [overview]);
   const solBalance = !unread && confirming?.amount === "all" ? marketDollars(overview.main.balance) : null;
   // Started offline, Market has no dollar rate yet. Then the card says the amount it knows, as it is.
   const unpriced = balance === null;
@@ -242,7 +254,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
   const feeText = marketDollars(fee);
   const actions = (
     <div className="market-actions">
-      <button type="button" className="market-button market-button-primary" aria-expanded={open === "add"} onClick={() => {
+      <button type="button" className="market-button market-button-primary" disabled={sending} aria-controls={open === "add" ? addId : undefined} aria-expanded={open === "add"} onClick={() => {
         if (open === "add") {
           close();
           return;
@@ -257,7 +269,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
         Add money
       </button>
       {!practice && (
-        <button type="button" className="market-button" aria-expanded={open === "send"} onClick={() => (open === "send" ? close() : setOpen("send"))}>
+        <button type="button" className="market-button" disabled={sending} aria-controls={open === "send" ? sendId : undefined} aria-expanded={open === "send"} onClick={() => (open === "send" ? close() : setOpen("send"))}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M4 12l8-8M4 4h8v8" />
           </svg>
@@ -267,7 +279,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
       {!practice && (
         <button type="button" className="market-button" disabled={checking || balancesBusy(overview)}
           title={balancesBusy(overview) ? "Wait for the network to recover" : "Check your balance and all agent balances"}
-          onClick={() => { setChecking(true); refresh(); }}>
+          onClick={event => { keep(event); setChecked(""); setChecking(true); refresh(); }}>
           {checking ? "Checking…" : "Refresh balances"}
         </button>
       )}
@@ -342,8 +354,9 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
           {stats}
         </>
       )}
+      <MarketStatus text={checked} />
       {open === "add" && (
-        <Sheet title="Add money" onClose={close}>
+        <Sheet id={addId} title="Add money" onClose={close}>
           {practice ? (
             <p>This is practice money. It is free, it only exists on this computer, and you start with $50.00 every time practice starts.</p>
           ) : (
@@ -374,24 +387,25 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
         </Sheet>
       )}
       {open === "send" && (
-        <Sheet title="Send money out" onClose={close}>
+        <Sheet id={sendId} title="Send money out" onClose={sending ? undefined : close}>
           {confirming === null ? (
             <>
               <label className="market-field">
-                <span>Send to this address</span>
-                <input value={to} disabled={send.busy} spellCheck={false} autoComplete="off" placeholder="A Solana address" onChange={(event) => setTo(event.target.value)} />
+                <span tabIndex={-1} ref={sendTitle}>Send to this address</span>
+                <input aria-invalid={target.length > 0 && !goodAddress || undefined}
+                  aria-describedby={target.length > 0 && !goodAddress ? addressHint : undefined} value={to} disabled={send.busy} spellCheck={false} autoComplete="off" placeholder="A Solana address" onChange={(event) => setTo(event.target.value)} />
               </label>
-              {target.length > 0 && !goodAddress && <p className="market-muted">{own
+              {target.length > 0 && !goodAddress && <p id={addressHint} className="market-muted">{own
                 ? "That address belongs to you or one of your agents." : "That does not look like a Solana address yet."}</p>}
               <div className="market-inline">
                 <CurrencyChoice {...send.choice} disabled={send.busy} />
                 {usdc ? <UsdcInput transfer label="Amount to send in USDC" value={amount} onChange={value => { send.clear(); setAmount(value); }} disabled={send.busy} />
                   : <DollarInput label="Amount in dollars" value={amount} onChange={setAmount} disabled={send.busy} />}
-                <button type="button" className="market-button market-button-primary" disabled={send.busy || !goodAddress || !selected}
+                <button type="button" className="market-button market-button-primary" ref={focusOnLoss(confirmation, sendTitle)} disabled={send.busy || !goodAddress || !selected}
                   onClick={() => selected && setWithdrawal({ kind: "withdraw", to: target, ...selected })}>
                   Send
                 </button>
-                <button type="button" className="market-button" disabled={send.busy || !goodAddress || (!usdc && isZero(overview.main.balance))}
+                <button type="button" className="market-button" ref={focusOnLoss(confirmation, sendTitle)} disabled={send.busy || !goodAddress || (!usdc && isZero(overview.main.balance))}
                   onClick={() => usdc
                     ? send.start()
                     : setWithdrawal({ kind: "withdraw", to: target, asset: "SOL", amount: "all" })}>
@@ -401,7 +415,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
             </>
           ) : (
             <>
-              <p>
+              <p ref={confirmation} tabIndex={-1}>
                 Send <strong>{confirming.asset === "USDC"
                   ? receiptAmount({ ...confirming.amount, mint: USDC_MINT, decimals: 6, lamports: confirming.amount.units, usdCents: null })
                   : confirming.amount === "all" ? <>all SOL{solBalance !== null && ` (${solBalance})`}</>
@@ -415,7 +429,7 @@ function BalanceCard({ data, practice, fee, onWantFee, refresh }: {
                 {/* Only a quote shown here, confirmed by its ID, moves the money. */}
                 <TransferDecision refresh={refresh} request={confirming} renewAll={send.renew}
                   onDone={() => { close(); setTo(""); setAmount(""); }}/>
-                <button type="button" className="market-button" disabled={send.busy} onClick={() => { send.clear(); setWithdrawal(null); }}>
+                <button type="button" className="market-button" ref={focusOnLoss(sendTitle)} disabled={sending || send.busy} onClick={() => { send.clear(); setWithdrawal(null); }}>
                   Go back
                 </button>
               </div>
@@ -444,6 +458,12 @@ function BackupCard({ overview, onNotice, refresh }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const saveId = useId();
+  const restoreId = useId();
+  const lengthHint = useId();
+  const matchHint = useId();
+  const done = useRef<HTMLButtonElement>(null);
+  const keep = useFocusBack(busy, done);
   const { backup } = overview;
   const state = backup.at === null ? "never" : backup.upToDate ? "ok" : "stale";
   // A balance that could not be read may hold money: warn as if it does.
@@ -507,22 +527,23 @@ function BackupCard({ overview, onNotice, refresh }: {
           </span>
         </div>
         <div className="market-actions">
-          <button type="button" className={`market-button${state === "ok" ? "" : " market-button-primary"}`} aria-expanded={open === "save"} onClick={() => (open === "save" ? close() : show("save"))}>
+          <button type="button" className={`market-button${state === "ok" ? "" : " market-button-primary"}`} aria-controls={open === "save" ? saveId : undefined} aria-expanded={open === "save"} onClick={() => (open === "save" ? close() : show("save"))}>
             {state === "never" ? "Back up now" : "Back up again"}
           </button>
-          <button type="button" className="market-button" aria-expanded={open === "restore"} onClick={() => (open === "restore" ? close() : show("restore"))}>
+          <button type="button" className="market-button" aria-controls={open === "restore" ? restoreId : undefined} aria-expanded={open === "restore"} onClick={() => (open === "restore" ? close() : show("restore"))}>
             Restore
           </button>
         </div>
       </div>
+      <MarketStatus text={saved && "Backup saved."} />
       {open === "save" && (
-        <Sheet title="Save a backup" onClose={close}>
+        <Sheet id={saveId} title="Save a backup" onClose={close}>
           {saved !== null ? (
             <>
               <p><strong>Saved.</strong> Keep this file and its password somewhere safe that is not this computer: a USB stick, or your password manager.</p>
               <div className="market-address"><code>{saved}</code></div>
               <div className="market-actions">
-                <button type="button" className="market-button market-button-primary" onClick={close}>Done</button>
+                <button type="button" className="market-button market-button-primary" ref={done} onClick={close}>Done</button>
               </div>
             </>
           ) : (
@@ -534,21 +555,23 @@ function BackupCard({ overview, onNotice, refresh }: {
               <div className="market-fields">
                 <label className="market-field">
                   <span>Password, at least 8 characters</span>
-                  <input type="password" autoComplete="new-password" value={password} disabled={busy} onChange={(event) => setPassword(event.target.value)} />
+                  <input type="password" autoComplete="new-password" aria-invalid={tooShort || undefined} aria-describedby={tooShort ? lengthHint : undefined}
+                    value={password} disabled={busy} onChange={(event) => setPassword(event.target.value)} />
                 </label>
                 <label className="market-field">
                   <span>Type it again</span>
-                  <input type="password" autoComplete="new-password" value={again} disabled={busy} onChange={(event) => setAgain(event.target.value)}
+                  <input type="password" autoComplete="new-password" aria-invalid={mismatch || undefined} aria-describedby={mismatch ? matchHint : undefined}
+                    value={again} disabled={busy} onChange={(event) => setAgain(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" && password.length >= 8 && password === again && !busy) save();
+                      if (event.key === "Enter" && password.length >= 8 && password === again && !busy) { keep(event); save(); }
                     }} />
                 </label>
               </div>
-              {tooShort && <p className="market-muted">A few more characters: 8 at least.</p>}
-              {mismatch && <p className="market-error">The two do not match yet.</p>}
+              {tooShort && <p id={lengthHint} className="market-muted">A few more characters: 8 at least.</p>}
+              {mismatch && <p id={matchHint} className="market-error">The two do not match yet.</p>}
               {error && <p className="market-error" role="alert">{error}</p>}
               <div className="market-actions">
-                <button type="button" className="market-button market-button-primary" disabled={busy || password.length < 8 || password !== again} onClick={save}>
+                <button type="button" className="market-button market-button-primary" disabled={busy || password.length < 8 || password !== again} onClick={event => { keep(event); save(); }}>
                   {busy ? "Saving…" : "Choose where to save it"}
                 </button>
                 <button type="button" className="market-button" disabled={busy} onClick={close}>Cancel</button>
@@ -557,7 +580,7 @@ function BackupCard({ overview, onNotice, refresh }: {
           )}
         </Sheet>
       )}
-      {open === "restore" && <RestoreBackup holdsMoney={holdsMoney} onNotice={onNotice} refresh={refresh} onClose={close} />}
+      {open === "restore" && <RestoreBackup id={restoreId} holdsMoney={holdsMoney} onNotice={onNotice} refresh={refresh} onClose={close} />}
     </section>
   );
 }
@@ -883,7 +906,8 @@ const MAX_OFFERS = 10;
 type Run = (work: () => Promise<unknown>) => Promise<boolean>;
 
 /** One service the agent offers: what it says, its price, and whether it is on offer. */
-function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, review, earnsOn, earnsBlocked, failure, modelLine = null }: {
+function OfferSetting({ heading, agentId, offer, wordsCost, fundingTotal, disabled, run, review, earnsOn, earnsBlocked, failure, modelLine = null }: {
+  readonly heading: React.RefObject<HTMLElement | null>;
   readonly agentId: string;
   readonly offer: OfferView;
   /** Which AI model its paid jobs run on, or what to fix for them (`usePaidJobModel`). */
@@ -938,18 +962,19 @@ function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, 
         <SellerTermsEditor usdc={usdc} {...roomRehearsal(agentId)} editor={editor} listed={offer.listed} disabled={disabled} offer={offer} />
         {offer.wanted ? (
           <>
-            <button type="button" className="market-button market-button-primary"
+            <button ref={focusOnLoss(heading)} type="button" className="market-button market-button-primary"
               disabled={disabled || (!changed && !waitsForFundingApproval(offer)) || !summary.trim() || !amount || !!editor.problem} onClick={save}>
               {waitsForFundingApproval(offer) && !changed ? "Review funding" : "Save"}
             </button>
-            <button type="button" className="market-button" disabled={disabled}
-              onClick={() => void run(() => marketCall("earn.offer", { agentId, offerId: offer.id, offer: null }))}>
+            <button ref={focusOnLoss(heading)} type="button" className="market-button" disabled={disabled}
+              onClick={() => void run(() => followOperation("earn.offer", offer.id, offer.name,
+                () => marketCall("earn.offer", { agentId, offerId: offer.id, offer: null })))}>
               Take it off offer
             </button>
           </>
         ) : (
           <div>
-            <button type="button" className="market-button market-button-primary"
+            <button ref={focusOnLoss(heading)} type="button" className="market-button market-button-primary"
               disabled={disabled || resumeProblem !== null} onClick={save}>
               Put back on offer
             </button>
@@ -963,7 +988,8 @@ function OfferSetting({ agentId, offer, wordsCost, fundingTotal, disabled, run, 
 }
 
 /** Offer a new service: a name, a sentence and a price. */
-function NewOfferSetting({ usdcEnabled, agentId, first, earning, offerCost, disabled, review }: {
+function NewOfferSetting({ heading, usdcEnabled, agentId, first, earning, offerCost, disabled, review }: {
+  readonly heading: React.RefObject<HTMLElement | null>;
   readonly agentId:string;
   readonly review: ReviewSeller;
   readonly usdcEnabled?: boolean;
@@ -1011,7 +1037,7 @@ function NewOfferSetting({ usdcEnabled, agentId, first, earning, offerCost, disa
           : <DollarInput label="Price of the service" value={price} onChange={setPrice} disabled={disabled || !!editor.native} />}
         <SupplierSettings usdc={usdc} editor={editor} seller={agentId} disabled={disabled}/>
         <SellerTermsEditor usdc={usdc} {...roomRehearsal(agentId)} editor={editor} listed={false} disabled={disabled} />
-        <button type="button" className="market-button market-button-primary"
+        <button ref={focusOnLoss(heading)} type="button" className="market-button market-button-primary"
           disabled={disabled || name.trim().length === 0 || summary.trim().length === 0 || !amount || !!editor.problem} onClick={offer}>
           Offer it
         </button>
@@ -1026,7 +1052,8 @@ function NewOfferSetting({ usdcEnabled, agentId, first, earning, offerCost, disa
  * wallet already knows it would refuse (Earns is on, a job is not finished),
  * the button says why instead of asking.
  */
-function StopEarningSetting({ agent, disabled, run }: {
+function StopEarningSetting({ heading, agent, disabled, run }: {
+  readonly heading: React.RefObject<HTMLElement | null>;
   readonly agent: AgentView;
   readonly disabled: boolean;
   readonly run: Run;
@@ -1052,16 +1079,16 @@ function StopEarningSetting({ agent, disabled, run }: {
       </div>
       <div className="market-inline">
         {shown === null ? (
-          <button type="button" className="market-button" disabled={disabled} onClick={() => setShown({ refusal: retire.refusal })}>
+          <button ref={focusOnLoss(heading)} type="button" className="market-button" disabled={disabled} onClick={() => setShown({ refusal: retire.refusal })}>
             Stop for good
           </button>
         ) : shown.refusal !== null ? (
-          <button type="button" className="market-button" onClick={() => setShown(null)}>
+          <button ref={focusOnLoss(heading)} type="button" className="market-button" onClick={() => setShown(null)}>
             OK
           </button>
         ) : (
           <>
-            <button type="button" className="market-button market-button-danger" disabled={disabled}
+            <button ref={focusOnLoss(heading)} type="button" className="market-button market-button-danger" disabled={disabled}
               onClick={() => void run(async () => {
                 try {
                   await marketCall("agents.retire", { agentId: agent.id });
@@ -1074,7 +1101,7 @@ function StopEarningSetting({ agent, disabled, run }: {
               })}>
               {disabled ? "Stopping…" : "Yes, stop for good"}
             </button>
-            <button type="button" className="market-button" disabled={disabled} onClick={() => setShown(null)}>
+            <button ref={focusOnLoss(heading)} type="button" className="market-button" disabled={disabled} onClick={() => setShown(null)}>
               Cancel
             </button>
           </>
@@ -1108,14 +1135,20 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
   readonly startNaming: boolean;
   readonly refresh: () => void;
 }) {
+  const heading = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false);
   const [naming, setNaming] = useState(startNaming);
+  const rename = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (startNaming && document.activeElement?.id === "market-agents-title") rename.current?.focus();
+  }, []);
   const [name, setName] = useState(agent.name);
   const [otherBudget, setOtherBudget] = useState(false);
   const [budget, setBudget] = useState(dollarsText(agent.budgetCents || 1000));
   const [give, setGive] = useState("5.00");
   const [manualTake, setManualTake] = useState("");
   const takeAll = useUsdcTransfer(data, () => { setGive(""); setManualTake(""); }, agent);
+  const keepTake = useFocusBack(takeAll.busy);
   const { usdc } = takeAll.choice;
   const take = takeAll.amount?.text ?? manualTake;
   const [minPay, setMinPay] = useState(dollarsText(agent.earn.minPayCents || 10));
@@ -1129,8 +1162,14 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
   const reviewing = action.busy || seller.review !== null;
   const panelId = useId();
 
-  const funding = transferAmount(usdc, give);
-  const reclaim = transferAmount(true, take);
+  const giving = transferAmount(usdc, give);
+  const taking = transferAmount(true, take);
+  const funding = giving && { kind: "fund" as const, agentId: agent.id, ...giving };
+  const reclaim = usdc ? taking && { kind: "reclaim" as const, agentId: agent.id, ...taking }
+    : { kind: "reclaim" as const, agentId: agent.id, asset: "SOL" as const, amount: "all" as const };
+  const adding = funding && !!openTransfer(transferKey(funding));
+  const returning = reclaim && !!openTransfer(transferKey(reclaim));
+  const moving = !!(adding || returning);
   const budgetCents = parseDollars(budget);
   const minPayCents = parseDollars(minPay);
   const limited = earningNote(earning, practice, practiceAvailable, earningState);
@@ -1206,10 +1245,10 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
     <li className={`market-agent${more ? " open" : ""}`}>
       <div className="market-agent-row">
         <span className={`market-agent-avatar${working ? " working" : ""}`} aria-hidden="true">{agent.name.slice(0, 1).toUpperCase()}</span>
-        <div className="market-agent-main">
+        <div ref={heading} tabIndex={-1} role="group" aria-label={agent.name} className="market-agent-main">
           <span className="market-agent-name">
             {naming ? (
-              <input className="market-text market-agent-rename" aria-label="Agent name" maxLength={40} autoFocus value={name}
+              <input className="market-text market-agent-rename" aria-label="Agent name" maxLength={40} ref={rename} autoFocus={!startNaming} value={name}
                 onFocus={(event) => event.target.select()}
                 onChange={(event) => setName(event.target.value)}
                 onBlur={saveName}
@@ -1246,17 +1285,17 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
           {retired && <span className="market-muted market-agent-retired">Retired</span>}
           {!retired && (
             <label className="market-switch" title={cannotEarn && limited !== null ? limited : autoClaimNote(agent.earn.chooseOpenJobs)}>
-              <input type="checkbox" className="market-toggle" aria-label="Take jobs while idle" checked={agent.earn.enabled} disabled={reviewing || cannotEarn}
+              <input type="checkbox" className="market-toggle" aria-label="Take jobs while idle" checked={agent.earn.enabled} ref={focusOnLoss(heading)} disabled={reviewing || cannotEarn}
                 onChange={(event) => switchEarning(event.target.checked)} />
               <span>Earns</span>
             </label>
           )}
-          <button type="button" className="market-button" aria-expanded={more} aria-controls={panelId} onClick={() => { takeAll.clear(); setMore(!more); }}>
+          <button type="button" className="market-button" disabled={more && moving} aria-expanded={more} aria-controls={panelId} onClick={() => { takeAll.clear(); setMore(!more); }}>
             {more ? "Done" : "More"}
           </button>
         </div>
       </div>
-      <SellerReviewCard flow={seller} agentName={agent.name} disabled={action.busy} />
+      <SellerReviewCard origin={heading} flow={seller} agentName={agent.name} disabled={action.busy} />
       {!more && <ActionError error={action.error} detail={action.detail} code={action.code} />}
       {otherBudget && (
         <div className="market-agent-panel">
@@ -1268,7 +1307,7 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
             <div className="market-inline">
               <DollarInput label="Amount a day" value={budget} onChange={setBudget} disabled={action.busy} />
               <span className="market-muted">a day</span>
-              <button type="button" className="market-button market-button-primary" disabled={action.busy || budgetCents === null}
+              <button type="button" className="market-button market-button-primary" ref={focusOnLoss(heading)} disabled={action.busy || budgetCents === null}
                 onClick={() => void action.run(() => marketCall("agents.setBudget", { agentId: agent.id, perDayCents: budgetCents as number })).then((ok) => { if (ok) setOtherBudget(false); })}>
                 Set
               </button>
@@ -1288,25 +1327,25 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
               <small>{balance !== null && `${balance} is set aside for this agent. `}Give it more now, or take it back into your balance.</small>
             </div>
             <div className="market-inline">
-              <CurrencyChoice {...takeAll.choice} disabled={action.busy} />
-              {usdc ? <UsdcInput transfer label="Amount to give in USDC" value={give} onChange={setGive} disabled={action.busy} />
-                : <DollarInput label="Amount to give" value={give} onChange={setGive} disabled={action.busy} />}
+              <CurrencyChoice {...takeAll.choice} disabled={action.busy || moving} />
+              {usdc ? <UsdcInput transfer label="Amount to give in USDC" value={give} onChange={setGive} disabled={action.busy || !!adding} />
+                : <DollarInput label="Amount to give" value={give} onChange={setGive} disabled={action.busy || !!adding} />}
               {funding && <TransferDecision key={funding.asset + give} agentName={agent.name}
-                request={{ kind: "fund", agentId: agent.id, ...funding }} refresh={refresh} />}
+                request={funding} refresh={refresh} />}
               {usdc ? <details key="USDC">
                 <summary>Take USDC back</summary>
                 <TakeBackWarning agent={agent} usdc />
-                <UsdcInput transfer label="Amount to take back in USDC" value={take} onChange={value => { takeAll.clear(); setManualTake(value); }} disabled={action.busy || takeAll.busy} />
-                <button type="button" className="market-link" disabled={action.busy || takeAll.busy}
-                  onClick={() => { setManualTake(""); takeAll.start(); }}>
+                <UsdcInput transfer label="Amount to take back in USDC" value={take} onChange={value => { takeAll.clear(); setManualTake(value); }} disabled={action.busy || takeAll.busy || !!returning} />
+                <button type="button" className="market-link" disabled={action.busy || takeAll.busy || !!returning}
+                  onClick={event => { keepTake(event); setManualTake(""); takeAll.start(); }}>
                   {takeAll.busy ? "Checking balance…" : "Take it all back"}
                 </button>
                 <ActionError error={takeAll.error} detail={takeAll.detail} />
                 {reclaim && <TransferDecision key={takeAll.amount ? "all" : take} agentName={agent.name} renewAll={takeAll.renew}
-                  request={{ kind: "reclaim", agentId: agent.id, ...reclaim }} refresh={refresh} />}
-              </details> : !isZero(agent.balance) && <details key="SOL">
+                  request={reclaim} refresh={refresh} />}
+              </details> : reclaim && (returning || !isZero(agent.balance)) && <details key="SOL">
                 <summary>Take it all back</summary><TakeBackWarning agent={agent}/>
-                <TransferDecision agentName={agent.name} request={{ kind: "reclaim", asset: "SOL", agentId: agent.id, amount: "all" }} refresh={refresh} />
+                <TransferDecision agentName={agent.name} request={reclaim} refresh={refresh} />
               </details>}
             </div>
           </div>
@@ -1346,13 +1385,13 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
           {!retired && earning !== "off" && <JobExtras agentId={agent.id} disabled={action.busy} />}
           {timelineEnabled() && !retired && earning !== "off" && <JobWorkerSetting agentId={agent.id} disabled={action.busy} />}
           {!retired && offers.map((offer) => (
-            <OfferSetting key={JSON.stringify([offer.id, offer.price.mint, offer.price.lamports, offer.summary, offer.terms])} agentId={agent.id} offer={offer} wordsCost={marketDollars(agent.earn.wordsCost)}
+            <OfferSetting heading={heading} key={JSON.stringify([offer.id, offer.price.mint, offer.price.lamports, offer.summary, offer.terms])} agentId={agent.id} offer={offer} wordsCost={marketDollars(agent.earn.wordsCost)}
               fundingTotal={fundingTotal} disabled={reviewing} run={action.run} review={seller.start} modelLine={paidModel}
               earnsOn={agent.earn.enabled} earnsBlocked={cannotEarn ? limited ?? "Taking paid jobs is off." : null}
               failure={action.errorScope === offer.id ? action : null} />
           ))}
           {!retired && earning !== "off" && offers.filter((offer) => offer.wanted).length < MAX_OFFERS && (
-            <NewOfferSetting usdcEnabled={data.overview.usdcEnabled} agentId={agent.id}
+            <NewOfferSetting heading={heading} usdcEnabled={data.overview.usdcEnabled} agentId={agent.id}
               key={offers.length}
               review={seller.start}
               first={offers.length === 0}
@@ -1361,7 +1400,7 @@ function AgentRow({ data, agent, usedInChats, projects, earning, earningState, k
               disabled={reviewing}
             />
           )}
-          <StopEarningSetting agent={agent} disabled={action.busy} run={action.run} />
+          <StopEarningSetting heading={heading} agent={agent} disabled={action.busy} run={action.run} />
           {!serviceError && <ActionError error={action.error} detail={action.detail} code={action.code} />}
         </div>
       )}
@@ -1440,8 +1479,10 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
   readonly onNotice: (text: string) => void;
   readonly refresh: () => void;
 }) {
+  useSubmissions();
   const [adding, setAdding] = useState(false);
   const [madeId, setMadeId] = useState<string | null>(null);
+  const agentsTitle = useRef<HTMLHeadingElement>(null);
   const addAgent = useAction(refresh);
   const lastUsdc = useRef(new Map<string, bigint>());
   const history = historyBalances(data.overview, lastUsdc.current);
@@ -1486,6 +1527,10 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
 
   return (
     <>
+      {operations().map(op => <p key={op.key} role="status" className={op.failure ? "market-warn" : "market-muted"}>
+        {op.title} · {op.failure ?? SENT}{" "}
+        {op.failure && <button type="button" className="market-link" onClick={() => { dismissOperation(op.key); refresh(); }}>Check again</button>}
+      </p>)}
       {hostedWarning && <p className="market-warn-box" role="status">{hostedWarning}</p>}
       <BalanceCard data={data} practice={practice} fee={fee} onWantFee={onWantFee} refresh={refresh} />
       {data.overview.capabilities?.includes("usdc-credits") &&
@@ -1494,9 +1539,9 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
 
       <section className="market-section" aria-labelledby="market-agents-title">
         <div className="market-section-head">
-          <h3 id="market-agents-title">Your agents</h3>
+          <h3 ref={agentsTitle} tabIndex={-1} id="market-agents-title">Your agents</h3>
           {/* One click makes an agent. With projects around, one more says which it is for. */}
-          <button type="button" className="market-button" aria-expanded={choose ? adding : undefined} disabled={addAgent.busy}
+          <button type="button" className="market-button" aria-expanded={choose ? adding : undefined} ref={focusOnLoss(agentsTitle)} disabled={addAgent.busy}
             onClick={() => (choose ? setAdding(!adding) : make(null))}>
             {adding ? "Cancel" : "Add an agent"}
           </button>
@@ -1510,7 +1555,7 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
                 </span>
                 <div className="market-inline">
                   {free.slice(0, 12).map((project) => (
-                    <button key={project.path} type="button" className="market-button" disabled={addAgent.busy} title={project.path} onClick={() => make(project)}>
+                    <button key={project.path} type="button" className="market-button" ref={focusOnLoss(agentsTitle)} disabled={addAgent.busy} title={project.path} onClick={() => make(project)}>
                       {project.name}
                     </button>
                   ))}
@@ -1518,7 +1563,7 @@ export function MarketHome({ data, practice, practiceAvailable, chatAgentId, pro
               </>
             )}
             {connections !== null && <ConnectChoices api={connections} onDone={() => setAdding(false)} />}
-            <button type="button" className="market-link" disabled={addAgent.busy} onClick={() => make(null)}>
+            <button type="button" className="market-link" ref={focusOnLoss(agentsTitle)} disabled={addAgent.busy} onClick={() => make(null)}>
               Or add one that only takes paid jobs
             </button>
           </Sheet>

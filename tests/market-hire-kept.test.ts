@@ -4,6 +4,8 @@
  * and a list of an app whose services looked different, a very old one or practice money's is never shown.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { MiniEvent } from "./helpers/mini-dom.js";
 import { installDraftDB } from "./helpers/market-draft-db.js";
 import { mountCountedMarket, NETWORK, type CountedMarketOptions } from "./helpers/market-read-counter.js";
 import type { DiscoveryPage } from "../src/vendor/agenc-wallet/discovery.js";
@@ -17,12 +19,14 @@ type Row = { form: string; page: DiscoveryPage; at: number };
 /** What is on the disk: it stays when the app's modules are loaded anew, as at a new start. */
 let disk: Map<string, Row>;
 let away = false;
+let formReads = 0;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.resetModules();
   disk = new Map();
   away = false;
+  formReads = 0;
   const db = {
     createObjectStore() {}, close() {},
     transaction() {
@@ -41,7 +45,7 @@ beforeEach(() => {
   const forms = indexedDB;
   vi.stubGlobal("indexedDB", {
     open(name: string) {
-      if (name !== "agenc.market.lists") return forms.open(name);
+      if (name !== "agenc.market.lists") { formReads++; return forms.open(name); }
       const request = { result: db, onupgradeneeded() {}, onsuccess() {} };
       queueMicrotask(() => { request.onupgradeneeded(); request.onsuccess(); });
       return request;
@@ -61,6 +65,146 @@ async function start(find?: CountedMarketOptions["find"]) {
   return market;
 }
 const after = <T>(ms: number, value: () => Promise<T>) => new Promise((resolve) => setTimeout(resolve, ms)).then(value);
+
+describe("while the wallet opens", () => {
+  const status = (next: "ready" | "starting" | "error") => act(async () => {
+    (window as unknown as { __mockMarketStatus(status: string): void }).__mockMarketStatus(next);
+  });
+
+  it("shows a kept list, searches in public and keeps the same field and selection when the wallet answers", async () => {
+    const first = await start();
+    await first.advance(1_000);
+    await first.unmount();
+    vi.resetModules();
+    formReads = 0;
+    const { recallServices } = await import("../src/renderer/src/components/market/useServices.js");
+    await recallServices("mainnet");
+    const market = await mountCountedMarket("answers", { mainnet: true, starting: true });
+    const { document } = market.dom;
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(4);
+    expect(market.textOf("#market-place-home")).toContain("opening market");
+    await market.press("Notifications", ".market-nav");
+    expect(market.textOf("#market-place-notifications")).toContain("opening market");
+    await market.go("hire");
+    expect(market.textOf(LIST)).toContain("Haiku Writer");
+    const search = () => document.querySelector('input[aria-label="Search what is on offer"]')!;
+    const box = search();
+    const hire = () => document.querySelector(".market-service-side")!.querySelector("button")!;
+    expect(hire().hasAttribute("disabled")).toBe(true);
+    expect(document.querySelector(".market-hire-top")!.querySelector(".market-button-primary")!.hasAttribute("disabled")).toBe(true);
+    await act(async () => {
+      box.focus();
+      box.value = "Haiku";
+      box.dispatchEvent(new MiniEvent("input"));
+      box.selectionStart = 1;
+      box.selectionEnd = 3;
+    });
+    await market.advance(500);
+    expect(market.textOf(HIRE)).toContain("1 service matches");
+    expect(Object.keys(market.calls())).toEqual(["market.find"]);
+    expect(formReads).toBe(0);
+    const reads = market.calls()["market.find"];
+    await status("ready");
+    await market.advance(1_000);
+    expect(search() === box && document.activeElement === box).toBe(true);
+    expect([box.value, box.selectionStart, box.selectionEnd]).toEqual(["Haiku", 1, 3]);
+    expect(market.calls()["market.find"]).toBe(reads);
+    expect(hire().hasAttribute("disabled")).toBe(false);
+    await market.press("Hire", LIST);
+    expect(market.textOf(HIRE)).toContain("What do you want done?");
+    await market.unmount();
+  });
+
+  it("keeps Jobs and follows a job link received before the first panel", async () => {
+    const { keepMarketPlace } = await import("../src/renderer/src/components/market/openJobsMemory.js");
+    keepMarketPlace({ place: "jobs", role: "working" });
+    const market = await mountCountedMarket("answers", { starting: true });
+    expect(market.textOf("#market-place-jobs")).toContain("opening market");
+    await market.go("hire");
+    await market.advance(500);
+    expect(market.textOf(HIRE)).toContain("opening market");
+    expect(market.total()).toBe(0);
+    const { selectMarketJob } = await import("../src/renderer/src/market.js");
+    await act(async () => selectMarketJob({ role: "buying", jobId: "job_storm" }));
+    expect(market.dom.document.querySelector('[aria-selected="true"]')?.getAttribute("id")).toBe("market-tab-jobs");
+    await status("ready");
+    await market.advance(1_000);
+    expect(market.textOf("#market-place-jobs")).toContain("Three short points.");
+    expect(market.dom.document.activeElement.textContent).toContain("Plain English Summary");
+    expect(market.dom.document.activeElement.getAttribute("aria-expanded")).toBe("true");
+    await market.unmount();
+  });
+
+  it("keeps the tabs but drops the public list and its search when switching to practice", async () => {
+    const market = await start();
+    await market.advance(1_000);
+    const bridge = market.dom.window.agenc as { marketSetNetwork(next: string): Promise<unknown> };
+    const switchNetwork = bridge.marketSetNetwork;
+    let release!: () => void;
+    let wait = new Promise<void>(resolve => { release = resolve; });
+    bridge.marketSetNetwork = async next => { await wait; return switchNetwork(next); };
+    const search = () => market.dom.document.querySelector('input[aria-label="Search what is on offer"]');
+    await act(async () => {
+      search()!.value = "Haiku";
+      search()!.dispatchEvent(new MiniEvent("input"));
+    });
+    await market.advance(500);
+    market.reset();
+    await market.press("Practice", ".market-mode");
+    expect(market.textOf(HIRE)).toContain("switching to practice money");
+    expect(market.textOf(LIST)).toBe("");
+    expect(search()).toBeNull();
+    expect(market.total()).toBe(0);
+    await act(async () => release());
+    await market.advance(1_000);
+    expect(market.text()).toContain("practice money");
+    expect(search()?.value).toBe("");
+
+    wait = new Promise<void>(resolve => { release = resolve; });
+    const back = market.dom.document.querySelector(".market-mode")!.querySelector("button")!;
+    await act(async () => { back.focus(); back.dispatchEvent(new MiniEvent("click")); });
+    expect(market.textOf(HIRE)).toContain("leaving practice");
+    expect(market.textOf(LIST)).toBe("");
+    await act(async () => release());
+    await market.advance(500);
+    expect(market.dom.document.activeElement === back).toBe(true);
+    expect(search()?.value).toBe("");
+    expect(market.textOf(LIST)).toContain("Haiku Writer");
+    await market.unmount();
+  });
+
+  it("keeps a tab pressed in the moment in which Market learns its network", async () => {
+    const market = await start();
+    const tab = (id: string) => market.dom.document.querySelector(`[id="market-tab-${id}"]`)!;
+    const modes = market.dom.document.querySelector(".market-mode")!.querySelectorAll("button");
+    // Both changes land in one render, which builds the tabs anew for the other network.
+    await act(async () => {
+      tab("jobs").dispatchEvent(new MiniEvent("click"));
+      modes[1]!.dispatchEvent(new MiniEvent("click"));
+    });
+    expect(tab("jobs").getAttribute("aria-selected")).toBe("true");
+    await market.advance(1_000);
+    expect(market.text()).toContain("practice money");
+    expect(tab("jobs").getAttribute("aria-selected")).toBe("true");
+    await market.unmount();
+  });
+
+  it("removes payment controls during restart, then shows recovery and retries", async () => {
+    const market = await start();
+    await market.advance(1_000);
+    await market.press("Hire", LIST);
+    expect(market.textOf(HIRE)).toContain("What do you want done?");
+    await status("starting");
+    expect(market.textOf(HIRE)).toContain("Haiku Writer");
+    expect(market.textOf(HIRE)).not.toContain("What do you want done?");
+    await status("error");
+    expect(market.text()).toContain("Market could not start");
+    await market.press("Try again");
+    await market.advance(1_000);
+    expect(market.textOf(HIRE)).toContain("Haiku Writer");
+    await market.unmount();
+  });
+});
 
 describe("Hire keeps its list between starts", () => {
   it("opens on the list of the last start while the new one is being read, and says how old it is only when that takes long", async () => {

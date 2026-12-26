@@ -303,8 +303,8 @@ export function ReviewHistory({ jobId, record, retry, showGaps = true, again = f
         {entry.action !== "approve" && entry.note === null && <p><button className="market-link" onClick={retry}>Try again</button></p>}
         {entry.evidenceUri && <p>{entry.evidenceVerified ? "Verified evidence." : "Evidence that could not be verified."}</p>}
       </>}
-      {entry.attachments.map(file => new URL(file.uri).pathname.endsWith("/" + file.hash) && new URL(file.uri).hash
-        ? <button key={file.uri + file.hash} type="button" className="market-button" onClick={() => void save(file)}>Save file</button> : null)}
+      {entry.attachments.map((file, i) => new URL(file.uri).pathname.endsWith("/" + file.hash) && new URL(file.uri).hash
+        ? <button key={file.uri + file.hash} type="button" className="market-button" aria-label={`Save file ${i + 1} from ${title[entry.action]}`} onClick={() => void save(file)}>Save file</button> : null)}
       {/* Fingerprints and addresses wait behind Details (real test 4). */}
       {(entry.intendedDelivery || entry.appliedDelivery || entry.paidDeliveryHash || entry.action !== "approve" || entry.evidenceUri || entry.attachments.length > 0) &&
         <details className="market-details" data-market-review-details="">
@@ -327,17 +327,16 @@ export function ReviewHistory({ jobId, record, retry, showGaps = true, again = f
       {entry.deadline !== null && <p>{entry.action === "change" ? "Revised delivery due" : entry.action === "dispute" ? "Ruling deadline" : "Dispute deadline"} · {date(entry.deadline)}</p>}
     </section>)}
     {record.resubmitBy !== null && !record.entries.some(entry => entry.action === "change" && entry.deadline === record.resubmitBy) && <p>Revised delivery due {date(record.resubmitBy)}</p>}
-    {saved && <small role="status">{saved}</small>}
+    <small className={saved ? undefined : "market-sr"} role="status">{saved}</small>
   </>;
 }
 
 /** Show even a fee change too small to affect the rounded dollar figure. */
-export function ReviewUpdate({ changes, action, quote, job, payers }: {
-  changes: string; action: ReviewAction | null; quote: ReviewQuote; job: JobView; payers: readonly ReviewPayer[];
+export function ReviewUpdate({ action, quote, job, payers }: {
+  action: ReviewAction | null; quote: ReviewQuote; job: JobView; payers: readonly ReviewPayer[];
 }) {
   const paidFrom = reviewPayerWords(quote, payers);
   return <>
-    <p className="market-warn" role="status">{changes} Check the new terms before confirming.</p>
     {!action && <p>{paidFrom && `${paidFrom} pays the fee. `}{quote.reviewEndsAt && `Review by ${date(quote.reviewEndsAt)}.`}</p>}
     <details className="market-details">
       <summary>Updated terms</summary>

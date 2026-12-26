@@ -100,6 +100,7 @@ import {
   NATIVE_IMAGE_PICKER_EXTENSIONS,
 } from "../shared/promptAttachments.js";
 import type { BrowserPane } from "./browserPane.js";
+import { waitForAppSignature } from "./macAppSignature.js";
 import { DaemonBridge, spawnPathEnv } from "./daemon.js";
 import type { DisplayArtifactRequest } from "./displayArtifact.js";
 import { configValidate, safeKimiModelsError, runAgencCli } from "./daemon/cli.js";
@@ -264,6 +265,12 @@ export function registerIpc(
     // The workspace and git panel, behind AGENC_DESKTOP_TIMELINE=1. With the
     // switch off nothing is created or registered and the workflow is as before.
     let gitPanel: GitPanelService | null = null;
+    // Register the handlers before the window opens. Only a command needs Core's PATH.
+    let gitEnv: NodeJS.ProcessEnv | undefined;
+    const commandEnv = async () => {
+      if (waitForAppSignature) await waitForAppSignature();
+      return gitEnv ??= withoutAiKeys(spawnPathEnv());
+    };
     // Outside agents cannot enter the app profile. Keep their checkouts beside it.
     const outsideWorktreesDirectory = gitPanelEnabled() ? outsideWorktreesFolder(app.getPath("appData")) : undefined;
     const gitWorkflow = createGitWorkflowService(join(app.getPath("userData"), "git-workflow"),
@@ -273,7 +280,7 @@ export function registerIpc(
         worktreesDirectory: join(app.getPath("userData"), "git-workflow", "worktrees"),
         storageDirectory: join(app.getPath("userData"), "git-panel"),
         outsideWorktreesDirectory,
-        env: withoutAiKeys(spawnPathEnv()),
+        env: commandEnv,
         ...(openTerminalFolders ? { openTerminalFolders } : {}),
         ...(askWorktreeSetup ? { askSetup: askWorktreeSetup } : {}),
         githubStatus: () => bridge.githubStatus(),
@@ -287,7 +294,7 @@ export function registerIpc(
     }
     if (gitPanelEnabled()) {
       rollback = createRollbackService({
-        checkpoints: createCheckpointService({ storageDirectory: join(app.getPath("userData"), "checkpoints"), env: withoutAiKeys(spawnPathEnv()) }),
+        checkpoints: createCheckpointService({ storageDirectory: join(app.getPath("userData"), "checkpoints"), env: commandEnv }),
         conversation,
         log: line => console.warn(line),
       });
@@ -1430,6 +1437,7 @@ export function registerIpc(
         /* detached head or odd repo: PRs may still resolve below */
       }
       try {
+        if (waitForAppSignature) await waitForAppSignature();
         const gh = (args: readonly string[]): Promise<{ stdout: string }> =>
           run("gh", [...args], {
             cwd: root,
@@ -1907,6 +1915,7 @@ export function registerIpc(
         const args = enable
           ? ["pr", "merge", url, "--auto", "--squash"]
           : ["pr", "merge", url, "--disable-auto"];
+        if (waitForAppSignature) await waitForAppSignature();
         await run("gh", args, { cwd, env: ghEnv(), timeout: 25_000 });
         return { ok: true };
       } catch (error) {

@@ -1,3 +1,4 @@
+import { useFocusBack } from "./marketFocus.js";
 import { formatWait } from "../../../../vendor/agenc-wallet/format.js";
 import { DELIVERY_LACK_WORDS, DELIVERY_UNREAD_WORDS, type DeliveryLack, type JobView } from "../../../../vendor/agenc-wallet/types.js";
 import { decidedUnread, deliveryReadWarning, UNREADABLE_ASKS_NOTE, UNREADABLE_AUTO_NOTE, UNREAD_DECISION, unreadDecisionWords } from "../../../../shared/deliveryUnread.js";
@@ -58,13 +59,14 @@ export function DeliveryUnread({ job, privateDelivery = false, onTryAgain, busy 
   readonly onTryAgain?: () => void;
   readonly busy?: boolean;
 }) {
+  const keep = useFocusBack(!!busy);
   const again = !privateDelivery && job.deliveryUnread !== "unpublished" && job.deliveryUnread !== "mismatch" && onTryAgain !== undefined;
   return (
     <>
       <h4>Delivery</h4>
       <p className="market-warn" role="status">
         {deliveryUnreadLines(job, Date.now(), privateDelivery).join(" ")}
-        {again && <> <button type="button" className="market-link" disabled={busy} onClick={onTryAgain}>Try again</button></>}
+        {again && <> <button type="button" className="market-link" disabled={busy} onClickCapture={keep} onClick={onTryAgain}>Try again</button></>}
       </p>
     </>
   );

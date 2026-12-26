@@ -1,8 +1,8 @@
 import { shownWords } from "../../../../shared/strangersWords.js";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { RatingQuote } from "../../../../vendor/agenc-wallet/money-operations.js";
 import { Dollars, SolDetails } from "./DollarsFirst.js";
-import { MarketSelect } from "./parts.js";
+import { MarketSelect, focusOnLoss, useFocusBack } from "./parts.js";
 
 const STAR_CHOICES = ["1", "2", "3", "4", "5"].map((n) => ({ value: n, label: n }));
 /** Said before the person publishes: a review is read by everyone, not only the seller. */
@@ -32,6 +32,8 @@ export function JobRating({ quote, actualStars, reputation, onQuote, onRate, onR
   const [score, setScore] = useState(5);
   const [prepared, setPrepared] = useState<RatingQuote>();
   const [loading, setLoading] = useState(false);
+  const keep = useFocusBack(loading);
+  const heading = useRef<HTMLElement>(null);
   const [error, setError] = useState("");
   // Most buyers leave no review, so the form stays folded until they ask for it.
   const [writing, setWriting] = useState(false);
@@ -49,30 +51,31 @@ export function JobRating({ quote, actualStars, reputation, onQuote, onRate, onR
       setError(e instanceof Error ? e.message : "The rating quote is unavailable.");
     } finally { setLoading(false); }
   }
-  return <section aria-label="Job review">
+  return <section ref={heading} tabIndex={-1} aria-label="Job review">
     {reputation && <p>{reputationWords(reputation)}</p>}
     {reputation && <details className="market-details"><summary>Details</summary>
       <p>Protocol reputation {reputation.before} to {reputation.after} at settlement.</p>
       {reputation.signature && <p className="market-delivery-address">Receipt {reputation.signature}</p>}</details>}
     {actualStars != null && <p>Listing rating: {actualStars} of 5 stars.</p>}
-    {pending && <p role="status">{pending}</p>}
+    <p className={pending ? undefined : "market-sr"} role="status">{pending}</p>
     {actualStars == null && onQuote && <div className="market-actions">
       <label className="market-field market-field-row">Listing stars <MarketSelect ariaLabel="Listing stars" disabled={loading} value={String(score)}
         options={STAR_CHOICES} onChange={value => { setScore(Number(value)); setPrepared(undefined); }} /></label>
-      <button type="button" className="market-button" disabled={loading} onClick={prepare}>Review rating cost</button>
-      {error && <p role="status">{error}</p>}
+      <button type="button" className="market-button" disabled={loading} onClick={event => { keep(event); void prepare(); }}>Review rating cost</button>
+      {error && <p role="alert">{error}</p>}
     </div>}
+    {actualStars == null && approved && onRate && <p>{approved.score} of 5 stars for this service.</p>}
+    <p className={actualStars == null && approved && onRate ? undefined : "market-sr"} role="status">
+      {actualStars == null && approved && onRate && <>Permanent rating rent <Dollars amount={approved.rent}/> · Fee <Dollars amount={approved.fee}/>
+        {" · "}In all, at most <Dollars amount={approved.maximumDebit}/></>}
+    </p>
     {actualStars == null && approved && onRate && <>
-      {/* Real test 10: the listing's and the payer's addresses wait behind Details, as everywhere else. */}
-      <p>{approved.score} of 5 stars for this service.</p>
-      <p>Permanent rating rent <Dollars amount={approved.rent}/> · Fee <Dollars amount={approved.fee}/>
-        {" · "}In all, at most <Dollars amount={approved.maximumDebit}/></p>
       <SolDetails rows={[["Permanent rating rent", approved.rent], ["Fee", approved.fee], ["In all, at most", approved.maximumDebit]]}>
         <p>Listing <code style={{ overflowWrap: "anywhere" }}>{approved.listing}</code></p>
         <p>Payer <code style={{ overflowWrap: "anywhere" }}>{approved.payer}</code></p>
       </SolDetails>
       <p>Quote expires {new Date(approved.expiresAt).toLocaleString()}.</p>
-      <button type="button" className="market-button market-button-primary" disabled={loading || Date.now() >= approved.expiresAt} onClick={() => onRate(approved.id, approved.score)}>Confirm rating</button>
+      <button type="button" className="market-button market-button-primary" ref={focusOnLoss(heading)} disabled={loading || Date.now() >= approved.expiresAt} onClick={() => onRate(approved.id, approved.score)}>Confirm rating</button>
     </>}
     {review ? <p>Verified creator review by {review.creator}: {review.stars} of 5. {shownWords(review.text)}</p> : onReview && (!writing
       ? <button type="button" className="market-button" onClick={() => setWriting(true)}>Leave a review</button>
@@ -82,7 +85,7 @@ export function JobRating({ quote, actualStars, reputation, onQuote, onRate, onR
         <label className="market-field">Public review <textarea className="market-textarea" maxLength={2000} value={text} onChange={e => setText(e.target.value)}/></label>
         <p className="market-muted">{PUBLIC_REVIEW_LINE}</p>
         <div className="market-actions">
-          <button type="submit" className="market-button market-button-primary" disabled={!text.trim()}>Sign and publish creator review</button>
+          <button type="submit" ref={focusOnLoss(heading)} className="market-button market-button-primary" disabled={!text.trim()}>Sign and publish creator review</button>
           <button type="button" className="market-button" onClick={() => setWriting(false)}>Cancel</button>
         </div>
       </form>)}

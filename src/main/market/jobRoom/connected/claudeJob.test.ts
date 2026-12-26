@@ -4,14 +4,18 @@
  * the strict stand-in for the provider (tests/fixtures/room-agent/claude-provider.ts). Nothing leaves this computer.
  */
 import { createHash } from "node:crypto";
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { roomClaim } from "../../../../../tests/fixtures/room-agent/claim.js";
-import { claudeProvider, type Turn } from "../../../../../tests/fixtures/room-agent/claude-provider.js";
+import { claudeProvider, type Asked, type Turn } from "../../../../../tests/fixtures/room-agent/claude-provider.js";
 import { claudeRoom } from "../../../../../tests/fixtures/room-agent/claude-room.js";
+import { orderText } from "../../../../../tests/fixtures/repository/archive.js";
+import { splitDelivery } from "../../../../vendor/agenc-wallet/delivery-files.js";
+import { EXPORT_COMMAND } from "../files.js";
+import { LAST_ANSWER } from "../modelCall.js";
 import { reviewedModels, type PaidModelChoice } from "../../../../shared/paidModels.js";
 import { monotonicMs } from "../claimClock.js";
 import { MAX_SESSION_SECS, runInRoom, type RoomResult } from "../room.js";
@@ -75,24 +79,80 @@ async function guest(dir: string, command: string, result: (ran: string) => stri
   }
 }
 
-async function claudeJob(turns: (call: number) => Turn, { cents = 1500, seconds = 7000, choice = opusMax as PaidModelChoice | null, request = "Review this code.", result = (ran: string) => "ran " + ran, log = (_line: string) => {}, claim = undefined as { folder: string; budget: number } | undefined } = {}) {
+type Delivery = { requiredFiles: string[]; exported?: () => string };
+async function claudeJob(turns: (call: number, asked: Asked) => Turn, { cents = 1500, seconds = 7000, choice = opusMax as PaidModelChoice | null, request = "Review this code.", result = (ran: string) => "ran " + ran, log = (_line: string) => {}, claim = undefined as { folder: string; budget: number } | undefined, delivery = undefined as Delivery | undefined } = {}) {
   const root = await mkdtemp(join(tmpdir(), "claude-job-"));
   const file = { file: "image", sha256: createHash("sha256").update("test").digest("hex"), bytes: 4 };
   await writeFile(join(root, file.file), "test");
   const assets = { dir: root, kernel: "", rootfs: "", version: 5, pin: { version: 5, arch: "x86_64" as const, kernel: file, rootfs: file } };
-  const provider = claudeProvider((_asked, call) => turns(call), { login });
+  const provider = claudeProvider((asked, call) => turns(call, asked), { login });
   vi.stubGlobal("fetch", provider.send);
-  vi.mocked(runInRoom).mockImplementation(async (room, command) => guest(room.dir, command, result));
+  const outboxDir = delivery ? join(root, "outbox") : null;
+  vi.mocked(runInRoom).mockImplementation(async (room, command) => command === EXPORT_COMMAND
+    ? { output: "JOBROOM-EXPORT 1\n" + (delivery?.exported?.() ?? "") + "DONE\n", failure: null, truncated: false, timedOut: false, exitCode: 0, ms: 1 }
+    : guest(room.dir, command, result));
   const claimSpend = claim ? roomClaim(claim.folder, cents, claim.budget) : roomClaim(join(root, "wallet"), cents);
   try {
     const outcome = await runRoomAgent({ roomDir: join(root, "agent_1"), agencCommand: "room-agent", seconds, assetsDir: root, env: {},
-      request, payCents: cents, claimSpend, outboxDir: null, filesPrefix: null, log,
+      request, payCents: cents, claimSpend, outboxDir, filesPrefix: delivery ? "agenc://files/" : null, log,
+      ...(delivery && { outputAgreement: { requiredFiles: delivery.requiredFiles, allowTextOnly: !delivery.requiredFiles.length } }),
       roomAgent: { id: "claude-code", token: login, ...(choice && { choice }) } }, login, { kind: "kvm", qemu: "", bwrap: "" }, assets, monotonicMs() + seconds * 1000);
-    return { outcome, provider, receipt: JSON.parse(await readFile(claimSpend.receipt, "utf8").catch(() => "{}")) as { costUsd?: number | null } };
+    const saved = new Map<string, string>();
+    if (outboxDir) for (const hash of await readdir(outboxDir)) saved.set(hash, await readFile(join(outboxDir, hash), "utf8"));
+    return { outcome, provider, saved, receipt: JSON.parse(await readFile(claimSpend.receipt, "utf8").catch(() => "{}")) as { costUsd?: number | null } };
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+const review = "I couldn't save the requested file. Its full text is below.\n\n# Review\n\nThe parser drops the last line of a café order. Flush its buffer at the end of the stream.\n" +
+  "Use `pending ? flush() : null` before returning the result. I could not run the tests here.\n";
+const request = orderText("Review https://github.com/octo/hello. Put the review into one file, review.md.");
+it.each(["review.md", "notes.txt"])("warns before the last tool call at max effort and hands over the last answer as %s", async name => {
+  const agreed = name === "notes.txt";
+  // The eighth call spends its entire allowance thinking. Only the reserved answer follows it.
+  const { outcome, provider, saved, receipt } = await claudeJob((n, asked) => asked.tool_choice ? { text: review }
+    : { thinks: [n < 8 ? 3_200 : 40_000], calls: [{ command: "cat part" + n }] },
+    { cents: 171, request: agreed ? orderText("Review my code.") : request, result: () => "x".repeat(500), delivery: { requiredFiles: agreed ? [name] : [] } });
+  expect(provider.refusals).toEqual([]);
+  expect(provider.paid).toHaveLength(9);
+  expect(provider.paid.at(-1)!.asked.tool_choice).toEqual({ type: "none" });
+  expect(receipt.costUsd).toBeLessThanOrEqual(1.71);
+  expect(outcome).toMatchObject({ ok: true, files: 1, costUsd: receipt.costUsd });
+  if (!outcome.ok) throw new Error(outcome.reason);
+  const sha256 = createHash("sha256").update(review).digest("hex");
+  expect(saved).toEqual(new Map([[sha256, review]]));
+  expect(splitDelivery(outcome.answer)).toEqual({ text: review.trim() + "\n\nAgenC saved this answer as " + name + ".",
+    files: [{ name, sha256, type: agreed ? "text/plain" : "text/markdown", bytes: Buffer.byteLength(review) }] });
+  const warned = provider.paid.findIndex(({ asked }) => JSON.stringify(asked.messages.at(-1)).includes("little time or money"));
+  expect(warned).toBeGreaterThan(0);
+  expect(warned).toBeLessThan(7);
+  expect(JSON.stringify(provider.paid[warned]!.asked.messages.at(-1))).toContain("/work/outbox");
+  expect(provider.paid[warned + 1]!.asked.tool_choice).toBeUndefined();
+  expect(provider.paid.at(-1)!.thinking).toBe(8);
+});
+
+it("keeps the early file and only saves a missing one from a complete answer to the room's closing instruction", async () => {
+  const name = "review.md", early = "My first findings.\n";
+  const results: string[][] = [];
+  for (const mode of ["missing", "early", "refused", "question", "two", "ordinary", "failed"]) {
+    let written = "";
+    const order = mode === "two" ? orderText("Write review.md and notes.txt.") :
+      mode === "ordinary" ? orderText("Write review.md." + LAST_ANSWER) : request;
+    const { provider, outcome, saved } = await claudeJob((n, asked) => mode === "ordinary" ? { text: review }
+      : n === 1 ? { thinks: [48_000], calls: [{ command: mode === "early" ? "echo 'My first findings.' > /work/outbox/review.md" : "ls" }] }
+      : asked.tool_choice && mode !== "failed" ? { text: mode === "refused" ? "I'm sorry, but I can't complete this task." : mode === "question" ? "Which file should I review?" : review }
+      : { status: 400 },
+      { cents: 171, request: order,
+        result: cmd => { if (cmd.includes("/work/outbox/")) written = early; return "ok"; },
+        delivery: { requiredFiles: [], exported: () => written ? `FILE ${name} ${written.length}\n${Buffer.from(written).toString("base64")}\nEND\n` : "" } });
+    expect(outcome.ok, mode).toBe(mode !== "failed");
+    if (mode !== "ordinary" && mode !== "failed") expect(provider.paid.at(-1)!.asked.tool_choice).toEqual({ type: "none" });
+    if (outcome.ok && mode !== "missing") expect(outcome.answer).not.toContain("AgenC saved");
+    results.push([...saved.values()]);
+  }
+  expect(results).toEqual([[review], [early], [], [], [], [], []]);
+});
 
 it("does a job with the model and effort the seller chose, over five tool turns, in one session of its whole time", async () => {
   const { outcome, provider, receipt } = await claudeJob(n => n <= 5 ? { thinks: [9_000], calls: [{ command: "step " + n }] } : { thinks: [1_000], text: "The review." });

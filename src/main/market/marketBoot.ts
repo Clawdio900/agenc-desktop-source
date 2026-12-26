@@ -65,6 +65,7 @@ import { LinuxKeyring, linuxKeyringAvailable } from "../linuxKeyring.js";
 import { macosKeychain } from "../macosKeychain.js";
 import { marketRpcEnvironment } from "../marketRpcVariable.js";
 import { secureStorage } from "../secureStorage.js";
+import { waitForAppSignature } from "../macAppSignature.js";
 import { resolvePrivateCoreRuntime } from "../privateCoreRuntime.js";
 import {
   MarketHost,
@@ -912,6 +913,7 @@ export function createMarketHost(options: {
   readonly log: (line: string) => void;
 }): MarketHost {
   const userDataPath = app.getPath("userData");
+  const waitForRuntime = waitForAppSignature;
   // The host asks whose jobs are taken and then how a job is run, one after
   // the other. Both answers come from one look at the computer, so "anyone's
   // jobs" can never be paired with the way of running that has no job room.
@@ -1058,6 +1060,7 @@ export function createMarketHost(options: {
       }),
     pinUpdateProcess: peer => pinWalletProcess(walletProcessProgram(), peer),
     bindUpdateProcess: (target, signal) => bindWalletProcess(walletProcessProgram(), target, signal),
+    waitForRuntime,
     resolveNode: resolveMarketNode,
     serviceEnv: () => walletServiceEnv(spawnPathEnv(), options.agencHome()),
     unlockSecret: () => loadOrCreateUnlockSecret({ userDataPath, sealer: walletSealer(), ...walletKeychain() }),
@@ -1290,7 +1293,10 @@ export function createMarketHost(options: {
     log: options.log,
   });
   // An open Settings row learns when the seller's shell has been read (an own key may have appeared or been ruled out).
-  sellerShellEnv.onEnd(() => host.refreshEarning());
+  sellerShellEnv.onEnd(() => {
+    if (waitForRuntime) void waitForRuntime().then(() => host.refreshEarning()).catch(() => options.log("market: could not refresh earning"));
+    else host.refreshEarning();
+  });
   // A wallet an earlier start left in the background where it may no longer
   // run is stopped at launch; the wallet itself still starts on demand.
   void app.whenReady().then(() => host.stopLeftovers());
@@ -1304,8 +1310,11 @@ export function createMarketHost(options: {
       if (!answer.ok) throw Object.assign(new Error(answer.error.message), { code: answer.error.code });
       return answer.result;
     };
-    const readLaunch = async (socket: import("node:net").Socket) => walletOrOwnRoomLaunch(socket, await host.roomWalletPid(),
-      () => host.checkingRoom, resolveMarketNode(), jobRoomProgram(roomOptions()), rooms);
+    const readLaunch = async (socket: import("node:net").Socket) => {
+      if (waitForRuntime) await waitForRuntime();
+      return walletOrOwnRoomLaunch(socket, await host.roomWalletPid(),
+        () => host.checkingRoom, resolveMarketNode(), jobRoomProgram(roomOptions()), rooms);
+    };
     void app.whenReady().then(() => serveChildRooms({
       readLaunch,
       path: join(marketJobRoomsDir(userDataPath), ROOM_HOST_SOCKET),

@@ -1,5 +1,7 @@
 import {
+  type BigIntStats,
   closeSync,
+  fstatSync,
   existsSync,
   lstatSync,
   openSync,
@@ -9,7 +11,7 @@ import {
 } from "node:fs";
 import windowsPin from "../../packaging/windows-sandbox/launcher.json";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { appSignature } from "./macAppSignature.js";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const PRIVATE_CORE_RESOURCE_DIRECTORY = "agenc-core";
@@ -165,39 +167,51 @@ function parseManifest(source: string): PrivateCoreRuntimeManifest {
   return manifest as PrivateCoreRuntimeManifest;
 }
 
-function sha256FileSync(path: string): { sha256: string; bytes: number } {
+interface FileDigest {
+  readonly stat: BigIntStats;
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+const digests = new Map<string, FileDigest>();
+
+function unchanged(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+// Always check containment and compare against today's manifest. Only the
+// digest of an unchanged, open file can be reused.
+function sha256FileSync(path: string, reuse: boolean): FileDigest {
   const descriptor = openSync(path, "r");
-  const hash = createHash("sha256");
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
-  let bytes = 0;
   try {
+    const stat = fstatSync(descriptor, { bigint: true });
+    const kept = reuse && digests.get(path);
+    if (kept && unchanged(stat, kept.stat)) return kept;
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let bytes = 0;
     for (;;) {
       const count = readSync(descriptor, buffer, 0, buffer.byteLength, null);
       if (count === 0) break;
       hash.update(buffer.subarray(0, count));
       bytes += count;
     }
+    if (!stat.isFile() || !unchanged(stat, fstatSync(descriptor, { bigint: true }))) {
+      throw new Error("Packaged AgenC Core integrity target changed while being checked");
+    }
+    return { stat, sha256: hash.digest("hex"), bytes };
   } finally {
     closeSync(descriptor);
   }
-  return { sha256: hash.digest("hex"), bytes };
 }
 
-function verifyContainingMacAppSignature(resourcesPath: string): void {
+function verifyContainingMacAppSignature(resourcesPath: string, program: string): void {
   const appRoot = dirname(dirname(resourcesPath));
   if (!appRoot.endsWith(".app")) {
     throw new Error("Packaged AgenC Core is not inside a macOS app bundle");
   }
-  const verification = spawnSync(
-    "/usr/bin/codesign",
-    ["--verify", "--deep", "--strict", appRoot],
-    { encoding: "utf8", shell: false, timeout: 30_000 },
-  );
-  if (verification.status !== 0) {
-    throw new Error(
-      `Packaged AgenC app signature is invalid: ${verification.stderr || verification.error || "codesign failed"}`,
-    );
-  }
+  appSignature.verifySync(appRoot, program);
 }
 
 /**
@@ -231,13 +245,6 @@ export function resolvePrivateCoreRuntime(options: {
         `not ${platform}-${arch}`,
     );
   }
-  if (
-    platform === "darwin" &&
-    (options.verifyBundleSignature ?? options.resourcesPath === undefined)
-  ) {
-    verifyContainingMacAppSignature(resourcesPath);
-  }
-
   const agencRelative = requireCanonicalRelativePath(manifest.bins.agenc, "CLI path");
   const nodeRelative = requireCanonicalRelativePath(manifest.bins.node, "Node path");
   const nodeLibraryRelative = manifest.bins.nodeLibrary === undefined
@@ -246,9 +253,17 @@ export function resolvePrivateCoreRuntime(options: {
   const agencCommand = requireContainedRegularFile(root, agencRelative, "CLI");
   const nodeCommand = requireContainedRegularFile(root, nodeRelative, "Node executable");
 
+  if (
+    platform === "darwin" &&
+    (options.verifyBundleSignature ?? options.resourcesPath === undefined)
+  ) {
+    verifyContainingMacAppSignature(resourcesPath, nodeCommand);
+  }
+
   if (platform === "win" && (arch !== "x64" || nodeRelative !== windowsPin.node)) {
     throw new Error("Windows command isolation needs the bundled x64 runtime.");
   }
+  const reuse = platform === "linux" || platform === "darwin";
   const integrityPaths = new Set<string>();
   for (const entry of manifest.integrity) {
     const relativePath = requireCanonicalRelativePath(entry.path, "integrity path");
@@ -257,13 +272,14 @@ export function resolvePrivateCoreRuntime(options: {
     }
     integrityPaths.add(relativePath);
     const path = requireContainedRegularFile(root, relativePath, "integrity target");
-    const actual = sha256FileSync(path);
+    const actual = sha256FileSync(path, reuse);
     if (platform === "win" && relativePath === windowsPin.helper && actual.sha256 !== windowsPin.sha256) {
       throw new Error("Windows command isolation failed its integrity check.");
     }
     if (actual.bytes !== entry.bytes || actual.sha256 !== entry.sha256) {
       throw new Error(`Packaged AgenC Core integrity check failed: ${relativePath}`);
     }
+    if (reuse) digests.set(path, actual);
   }
   for (const required of [
     ...(platform === "win" ? [windowsPin.helper] : []),

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MethodResult } from "../../../../vendor/agenc-wallet/protocol.js";
 import type { JobView } from "../../../../vendor/agenc-wallet/types.js";
 import { marketCall } from "../../market.js";
-import type { useAction } from "./parts.js";
+import { focusOnLoss, type useAction } from "./parts.js";
 import { ExactAmount } from "./SellerQuote.js";
 
 type Quote = NonNullable<MethodResult<"jobs.turnDownQuote">>;
@@ -15,7 +15,8 @@ export function matchesWaiver(job: JobView, q: Quote | null, now: number): boole
 
 // No cached permission across job changes, a disputed job or a new quote.
 // The wallet returns null unless the deployment successfully ran this exact instruction in simulation.
-export function AcceptTurnDown({ job, now, busy, run }: {
+export function AcceptTurnDown({ heading, job, now, busy, run }: {
+  heading?: { readonly current: HTMLElement | null };
   job: JobView; now: number; busy: boolean; run: ReturnType<typeof useAction>["run"];
 }) {
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -69,8 +70,8 @@ export function AcceptTurnDown({ job, now, busy, run }: {
       </dl>
     </details>
     <div className="market-actions">
-      <button type="button" className="market-button" disabled={busy} onClick={() => setReview(false)}>Keep my dispute rights</button>
-      <button type="button" className="market-button market-button-danger" disabled={busy} onClick={() => void confirm()}>Accept permanently and refund buyer</button>
+      <button type="button" className="market-button" ref={heading && focusOnLoss(heading)} disabled={busy} onClick={() => setReview(false)}>Keep my dispute rights</button>
+      <button type="button" className="market-button market-button-danger" ref={heading && focusOnLoss(heading)} disabled={busy} onClick={() => void confirm()}>Accept permanently and refund buyer</button>
     </div>
   </div>;
 }

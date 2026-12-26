@@ -7,7 +7,7 @@ import type { PurchaseCheck } from "./marketDraftStore.js";
 import { postedAfterRefresh, purchaseJournal, purchaseOutcome } from "./purchaseJournal.js";
 import { READ_GAP_MS, rereadMs } from "./readPace.js";
 import { ApprovalText } from "../approvalText.js";
-import { approvalButton, JobQuoteDetails, useAction } from "./parts.js";
+import { approvalButton, JobQuoteDetails, useAction, focusOnLoss } from "./parts.js";
 
 type Outcome = MethodResult<"approvals.outcome">;
 
@@ -73,6 +73,8 @@ export function PurchaseRecovery({ id, scope, shown, finish, keep, check, onAnsw
   onAnswer?: () => void;
   id: string; scope: string; shown: boolean; finish: (job?: JobView, unfunded?: boolean) => Promise<void>;
 }) {
+  const heading = useRef<HTMLElement>(null);
+  const toTitle = focusOnLoss(heading);
   const [result, setResult] = useState<Outcome | null>(null);
   const [refusal, setRefusal] = useState(check?.refusal);
   const [revision, setRevision] = useState<string>();
@@ -138,7 +140,7 @@ export function PurchaseRecovery({ id, scope, shown, finish, keep, check, onAnsw
   const checkLater = keep && ((q && !revision) || error) ? keep : undefined;
   const problem = error || (action.error !== refusal && action.error);
   return <section className="market-approval market-purchase-check" aria-label="Previous purchase">
-    <strong>{!check || refusal || approved || unfunded ? "Previous purchase" : "Unconfirmed purchase"}</strong>
+    <strong ref={heading} tabIndex={-1}>{!check || refusal || approved || unfunded ? "Previous purchase" : "Unconfirmed purchase"}</strong>
     {refusal && <p className="market-error" role="alert">{refusal} Your request is under Notifications.</p>}
     {check && <>
       {fields && <>
@@ -151,7 +153,7 @@ export function PurchaseRecovery({ id, scope, shown, finish, keep, check, onAnsw
       </>}
       <p className="market-muted">Check Jobs before repeating this purchase. Reference <code>{check.jobId ?? id}</code></p>
     </>}
-    {check && !attempt && <button className="market-button" onClick={again}>Check result</button>}
+    {check && !attempt && <button ref={toTitle} className="market-button" onClick={again}>Check result</button>}
     {(!check || attempt > 0) && !result && !error && <p className="market-muted">Checking your previous purchase.</p>}
     {q && <>
       {q.service && <strong>Hire {q.service.name}</strong>}
@@ -159,31 +161,33 @@ export function PurchaseRecovery({ id, scope, shown, finish, keep, check, onAnsw
       <JobQuoteDetails approval={q} />
       {revision ? <>
         <p>{action.busy ? "Waiting for Market." : "The connection failed. Nothing was paid."}</p>
-        {expired ? <p>The quote expired. Decline it and get a new price.</p> :
+        {expired ? <p role="alert">The quote expired. Decline it and get a new price.</p> :
           !q.terms && <p>The quote is incomplete. Decline it and get a new price.</p>}
         <div className="market-actions">
-          {!expired && q.terms && <button className="market-button market-button-primary market-purchase-decision"
+          {!expired && q.terms && <button ref={toTitle} className="market-button market-button-primary market-purchase-decision"
             {...(payment ?? { children: "Cost unavailable" })} disabled={action.busy || !payment} onClick={() => decide(true)} />}
-          <button className="market-button" disabled={action.busy} onClick={() => decide(false)}>Decline</button>
+          <button ref={toTitle} className="market-button" disabled={action.busy} onClick={() => decide(false)}>Decline</button>
         </div>
       </> : !refusal && <p>It is not known yet whether this went through. Look into Notifications and Jobs before you order it again.</p>}
     </>}
+    <p className={approved ? undefined : "market-sr"} role="status">
+      {approved && (refreshed ? "The job went ahead on a new quote." : "Market already received your approval.")}
+    </p>
     {result && approved && <>
-      <p>{refreshed ? "The job went ahead on a new quote." : "Market already received your approval."}</p>
-      <button className="market-button" disabled={action.busy} onClick={() => void action.run(() => finish(result.job))}>View job</button>
+      <button ref={toTitle} className="market-button" disabled={action.busy} onClick={() => void action.run(() => finish(result.job))}>View job</button>
     </>}
+    <p className={unfunded ? undefined : "market-sr"} role="status">{unfunded && "The previous quote expired or was declined."}</p>
     {unfunded && <>
-      <p>The previous quote expired or was declined.</p>
-      <button className="market-button" disabled={action.busy} onClick={() => void action.run(() => finish(undefined, true))}>
+      <button ref={toTitle} className="market-button" disabled={action.busy} onClick={() => void action.run(() => finish(undefined, true))}>
         {check ? "Close check" : "Return to services"}
       </button>
     </>}
     {problem && <p className="market-error" role="alert">{problem}</p>}
     {checkLater && <p className="market-muted">Check later puts it aside, and you can go on.</p>}
     {(q || error || action.error) && <div className="market-actions">
-      <button className="market-button" disabled={action.busy} onClick={again}>Check again</button>
+      <button ref={toTitle} className="market-button" disabled={action.busy} onClick={again}>Check again</button>
       {checkLater &&
-        <button className="market-button" disabled={action.busy} onClick={() => void action.run(checkLater)}>Check later</button>}
+        <button ref={toTitle} className="market-button" disabled={action.busy} onClick={() => void action.run(checkLater)}>Check later</button>}
     </div>}
   </section>;
 }

@@ -209,8 +209,8 @@ export function useKeptFields(slot: FormSlot | undefined, fields: PublicFields) 
   return revision;
 }
 
-export function usePurchaseJournal(scope: string) {
-  const journal = useMemo(() => purchaseJournal(scope), [scope]);
+export function usePurchaseJournal(scope: string | null) {
+  const journal = useMemo(() => scope === null ? null : purchaseJournal(scope), [scope]);
   // An edit should not redraw the whole service list. These are the initial
   // values for the next mount. The mounted form owns its fields and revision.
   const drafts = useRef<PurchaseBook["drafts"]>({});
@@ -238,6 +238,7 @@ export function usePurchaseJournal(scope: string) {
     setError(failed.current.values().next().value?.message ?? "");
   };
   const reload = async (reset = true) => {
+    if (!journal) return;
     try {
       await writes.current;
       install(await journal.read());
@@ -245,6 +246,7 @@ export function usePurchaseJournal(scope: string) {
     } catch { setError("Market could not read saved forms or purchases. Check storage and close other Market windows."); }
   };
   useEffect(() => {
+    if (!journal) return;
     void reload();
     if (!window.BroadcastChannel) return;
     let changes: BroadcastChannel;
@@ -253,6 +255,7 @@ export function usePurchaseJournal(scope: string) {
     changes.onmessage = () => void reload();
     return () => { changes.close(); channel.current = null; };
   }, [journal, channelName]);
+  if (!journal) return null;
 
   // Notifications only update the view. Even if a window missed one, every
   // edit and every press must still pass the transaction's revision check.

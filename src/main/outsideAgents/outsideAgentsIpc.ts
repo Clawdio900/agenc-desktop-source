@@ -1,3 +1,4 @@
+import { waitForAppSignature } from "../macAppSignature.js";
 /**
  * The renderer's two requests for outside agents: which ones this computer
  * has, and open one in a terminal tab. Off unless AGENC_DESKTOP_OUTSIDE_AGENTS=1.
@@ -160,6 +161,7 @@ export function registerOutsideAgentsIpc(options: {
     }
     const confine = confinementAvailable();
     if (!confine.ok) return { ok: false, message: confine.reason };
+    if (waitForAppSignature) await waitForAppSignature();
     // Before any worktree is made for it.
     const unavailable = options.launcher.unavailable(harness);
     if (unavailable !== undefined) return { ok: false, message: unavailable };

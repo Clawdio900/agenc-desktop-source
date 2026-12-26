@@ -269,6 +269,7 @@ export function createProviderProxy(
   return {
     loginRefused: claude.loginRefused,
     costUsd: claude.costUsd,
+    isFileAnswer: claude.isFileAnswer,
     finished: () => claude.answered() && !failed && !busy && claude.live(),
     /** Why no answer came, for the job's failure line. */
     problem: () => problem ?? (claude.declined() ? "Claude declined this job" : null),

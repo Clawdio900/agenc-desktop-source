@@ -31,6 +31,16 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("packaged engine Core launch routing", () => {
+  it.skipIf(process.platform === "win32")("checks Core again after a previous environment lookup", async () => {
+    const cli = await import("../src/main/daemon/cli.js");
+    cli.spawnPathEnv();
+    const core = await import("../src/main/privateCoreRuntime.js");
+    const resolve = vi.spyOn(core, "resolvePrivateCoreRuntime").mockImplementation(() => { throw new Error("damaged"); });
+    try {
+      expect(() => cli.packagedCore()).toThrow("damaged");
+    } finally { resolve.mockRestore(); }
+  });
+
   it("overrides inherited and stored paths only for Core, preserving provider and home scope", async () => {
     const cli = await import("../src/main/daemon/cli.js");
     vi.stubEnv("AGENC_HOME", "/fixture/private-core-home");

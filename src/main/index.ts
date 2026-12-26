@@ -3,6 +3,7 @@ import { LAUNCH_SNAPSHOT } from "./launchSnapshot.js";
 // Then what only Market may read, before anything can start a program.
 import "./marketRpcVariable.js";
 import { macLock } from "./macEarlyLock.js";
+import { startAppSignatureCheck } from "./macAppSignature.js";
 import { guardConsole, redactForLog } from "./logRedaction.js";
 import { resolvePrivateCoreRuntime } from "./privateCoreRuntime.js";
 import { plainUserAgent } from "./plainUserAgent.js";
@@ -109,6 +110,8 @@ import darkAppIcon from "../../build/icon.png?asset";
 import lightAppIcon from "../../build/icon-light.png?asset";
 
 guardConsole();
+// Start beside the window. Each consumer handles verification failure itself.
+if (macLock) startAppSignatureCheck();
 configureNetworkPrivacyBeforeReady(app, process.platform);
 const startInMarket = prepareHostedMarket(app.commandLine, process.platform, process.argv, process.env);
 

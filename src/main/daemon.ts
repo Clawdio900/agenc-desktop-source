@@ -27,6 +27,7 @@ import { open, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { app } from "electron";
+import { waitForAppSignature } from "./macAppSignature.js";
 import { CoreChatPictures } from "./chatPictures.js";
 import { CoreTurnHistory } from "./coreTurnHistory.js";
 import { EarlierTurns } from "./earlierTurns.js";
@@ -568,7 +569,7 @@ export class DaemonBridge {
     const client = await connect({ env, agencCommand: resolveAgencCommand(env), autostart: false,
       readyTimeoutMs: 10_000, requestTimeoutMs, clientName: "agenc-desktop-local-whisper" });
     return { request: client.request.bind(client) as unknown as WhisperClient["request"], close: () => client.close() };
-  }, { packaged: app.isPackaged === true, engineError: cli.packagedWhisperEngineError,
+  }, { packaged: app.isPackaged === true, engineError: cli.packagedWhisperEngineError, waitForRuntime: waitForAppSignature,
     // The daemon this client reaches is the one listening in AGENC_HOME, and
     // Core keeps its speech models (and the download in flight) under it.
     watchInstall: onBytes => watchWhisperModelDownload(join(resolveAgencHome(process.env), "whisper"), onBytes) });
@@ -725,7 +726,8 @@ export class DaemonBridge {
     this.#sink(event);
   }
 
-  draftGitMessage(diff: string): Promise<string> {
+  async draftGitMessage(diff: string): Promise<string> {
+    if (waitForAppSignature) await waitForAppSignature();
     return writeGitMessage(diff, spawnPathEnv(), {
       ...providerEnvOverrides(process.env, decryptProviderKeys(), listProviderKeys()),
       ...providerAuthEnvOverrides(),
@@ -1274,6 +1276,10 @@ export class DaemonBridge {
     });
     this.#setStatus("connecting", null);
     try {
+      if (waitForAppSignature) {
+        await waitForAppSignature();
+        if (!this.#wantConnected) return;
+      }
       const pendingPreparations: RoutineSessionPrepareEvent[] = [];
       let preparationClient: AgencClient | null = null;
       const spawnEnv = agencSpawnEnv();
@@ -3651,6 +3657,7 @@ export class DaemonBridge {
     audio: AudioTranscriptionInput,
     preferredProvider: AudioTranscriptionResult["provider"],
   ): Promise<AudioTranscriptionResult> {
+    if (waitForAppSignature) await waitForAppSignature();
     const spawnEnv = agencSpawnEnv();
     const client = await connect({
       autostart: false,

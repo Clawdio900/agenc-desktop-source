@@ -102,7 +102,8 @@ describe("the open row is told when the read ends (L8-4)", () => {
   });
   it("marketBoot pushes the earning state to Settings when the shell read ends", () => {
     const boot = readFileSync(join(__dirname, "../marketBoot.ts"), "utf8");
-    expect(boot).toContain("sellerShellEnv.onEnd(() => host.refreshEarning())");
+    // On a packaged Mac the app's own signature is checked first, beside the window.
+    expect(boot).toMatch(/sellerShellEnv\.onEnd\(\(\) => \{\s*if \(waitForRuntime\) void waitForRuntime\(\)\.then\(\(\) => host\.refreshEarning\(\)\)[^\n]*\n\s*else host\.refreshEarning\(\);\s*\}\);/);
     const host = readFileSync(join(__dirname, "../marketHost.ts"), "utf8");
     expect(host).toMatch(/refreshEarning\(\): void \{ this\.#tellEarning\(\); \}/);
   });

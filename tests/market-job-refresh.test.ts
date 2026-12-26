@@ -4,7 +4,9 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MarketHostState } from "../src/shared/market.js";
 import type { WalletEvent } from "../src/vendor/agenc-wallet/protocol.js";
-import type { JobView } from "../src/vendor/agenc-wallet/types.js";
+import { parseUsdc } from "../src/vendor/agenc-wallet/format.js";
+import type { ActivityView, JobView } from "../src/vendor/agenc-wallet/types.js";
+import type { MarketData } from "../src/renderer/src/market.js";
 import { deliveredJob, NETWORK } from "./helpers/market-read-counter.js";
 import { buttonNamed, installMiniDom, MiniElement, MiniEvent, type MiniDom } from "./helpers/mini-dom.js";
 
@@ -59,8 +61,11 @@ async function show(job: JobView, host: Partial<MarketHostState> = {}, others: J
   const reads = { buying: 0, working: 0, overview: 0 };
   const fresh: boolean[] = [];
   /** Why the window says "Offline", if it does. */
-  const shown = { trouble: null as string | null };
+  const shown = { trouble: null as string | null, data: null as MarketData | null, refresh: () => {} };
   const state = { job, delay: 0, workingDelay: 0, fail: false as boolean | JobView["role"], offline: false,
+    approve: undefined as (() => Promise<JobView>) | undefined,
+    activityDelay: 0,
+    activity: undefined as ActivityView[] | undefined,
     /** What a list that fails is answered with. */
     refusal: NETWORK as { ok: false; error: { code: string; message: string } },
     /** The balances are asked for and never answer. */
@@ -79,6 +84,10 @@ async function show(job: JobView, host: Partial<MarketHostState> = {}, others: J
     onMarketState: (listener: typeof push) => { push = listener; return () => { push = undefined; }; },
     onMarketEvent: (listener: typeof event) => { event = listener; return () => { event = undefined; }; },
     marketCall: async (method: string, params: { role: JobView["role"]; jobId: string }) => {
+      if (job.status === "needs_approval") {
+        if (method === "approvals.page") return { ok: true, result: { entries: [{ id: "hire", jobId: job.id }], next: null } };
+        if (method === "approvals.get") return { ok: true, result: { status: "pending", approval: { id: "hire", jobId: job.id, agentId: job.agentId } } };
+      }
       if (method === "overview") {
         reads.overview++;
         fresh.push("fresh" in params && params.fresh === true);
@@ -86,6 +95,12 @@ async function show(job: JobView, host: Partial<MarketHostState> = {}, others: J
         if (state.offline) return { ok: true, result: { network: "sandbox", agents: [], offline: true } };
       }
       if (method === "activity.list" && state.activityFails) return NETWORK;
+      if (method === "activity.list" && state.activity) {
+        const activity = state.activity;
+        if (state.activityDelay) await later(state.activityDelay);
+        return { ok: true, result: { activity } };
+      }
+      if (method === "jobs.approve" && state.approve) return { ok: true, result: { job: await state.approve() } };
       if (method === "jobs.list") {
         reads[params.role]++;
         const jobs = [state.job, ...others].filter(row => row.role === params.role).map(view);
@@ -114,13 +129,17 @@ async function show(job: JobView, host: Partial<MarketHostState> = {}, others: J
   function Panel() {
     const { data, loadError, refresh } = useMarketPanel();
     shown.trouble = loadError;
+    shown.data = data;
+    shown.refresh = refresh;
     return data && createElement(MarketJobs, {
       data, role: job.role, onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh,
     });
   }
   await act(async () => root.render(createElement(Panel)));
   const emit = (change: WalletEvent = { type: "job", jobId: job.id }) => act(async () => { event?.(change); });
-  const answer = (job: JobView) => act(async () => { push?.({ ...await mock.marketState(true), panelJob: job }); });
+  const answer = (job: JobView | undefined, activity?: ActivityView) => act(async () => {
+    push?.({ ...await mock.marketState(true), ...host, ...(job && { panelJob: job }), ...(activity && { panelActivity: activity }) });
+  });
   /** The wallet saves its record of a job and says so. */
   const change = (patch: Partial<JobView> = {}, jobId = job.id) => {
     const saved = (row: JobView) => ({ ...row, ...patch, updatedAt: Date.now() });
@@ -316,6 +335,138 @@ it("reads immediately even after a short native occlusion without a wallet event
   });
   expect(row()).toContain("Delivered");
   expect(reads.buying).toBe(2);
+});
+
+it.each([false, true])("shows the amount at confirmation during a 25 s transaction read and 30 s lists (hidden %s)", async hidden => {
+  Object.assign(dom.document, { hasFocus: () => true });
+  const price = { ...parseUsdc("3.00")!, lamports: "3000000", usdCents: 300 };
+  // In one run the computer clock has stepped back since the delivered row was written.
+  const delivered = { ...deliveredJob(), price, ...(hidden && { updatedAt: Date.now() + 60_000 }) };
+  const { state, emit, answer, reads, whole, shown } = await show(delivered, { backgroundPolling: false });
+  const card = dom.document.querySelector(".market-job-row");
+  const place = dom.document.querySelector(".market-job")!;
+  Object.assign(place, { getBoundingClientRect: () => ({ height: 527 }) });
+  const text = () => dom.document.body.textContent;
+  const pay = () => dom.document.querySelectorAll("button").find(b => b.textContent.startsWith("Approve and pay"));
+  const approval = vi.fn(async () => {
+    await later(1_800 + 25_000);
+    return state.job;
+  });
+  state.approve = approval;
+  // Both lists and Lately take their snapshots before the payment.
+  state.activity = [];
+  state.delay = state.activityDelay = 30_000;
+  await act(async () => shown.refresh());
+  expect(reads.buying).toBe(2);
+  const button = pay()!;
+  expect(button.textContent).toContain("3.00 USDC");
+  await act(async () => {
+    button.dispatchEvent(new MiniEvent("click"));
+    button.dispatchEvent(new MiniEvent("click"));
+  });
+  expect.soft(approval).toHaveBeenCalledTimes(1);
+  Object.assign(dom.document, { hidden, hasFocus: () => !hidden });
+  await advance(1_799);
+  expect(text()).toContain("Paying…");
+  expect(row()).toContain("Delivered");
+  await advance(1);
+  const confirmed = Date.now();
+  const paid: JobView = { ...delivered, status: "paid", statusText: "Paid to the provider.", updatedAt: confirmed,
+    canApprove: false, canRefund: false, result: null };
+  const line: ActivityView = { id: "a1", kind: "paid", jobId: paid.id, agentId: paid.agentId, amount: price,
+    text: "Paid to the provider.", ts: confirmed, signature: null };
+  state.activity = [line];
+  state.job = paid;
+  await answer(paid, line);
+  await emit();
+  const check = () => {
+    expect(dom.document.querySelector(".market-job-row")).toBe(card);
+    expect(row()).toContain("Paid");
+    expect(row()).toContain("3.00 USDC");
+    expect.soft(place.style.minHeight).toBe("527px");
+    expect.soft(place.style.overflowY).toBeFalsy();
+    expect(text()).not.toMatch(/Paying…|Approve and pay/);
+    expect.soft(shown.data?.activity.slice(0, state.activity!.length)).toEqual(state.activity);
+    expect(shown.data?.buying.filter(job => job.status === "delivered")).toHaveLength(0);
+  };
+  check();
+  expect(Date.now() - confirmed).toBe(0);
+  expect(reads.buying).toBe(2);
+  expect.soft(whole.asked).toBe(0);
+  await advance(24_999);
+  check();
+  const back: ActivityView = { ...line, id: "a2", kind: "tidied", amount: deliveredJob().price, text: "Part of the deposit came back." };
+  state.activity = [back, line];
+  await answer(undefined, back);
+  await answer(undefined, back);
+  check();
+  state.job = { ...paid, receiptUrl: "https://explorer.solana.com/tx/paid", result: delivered.result,
+    operatorPayment: { address: "provider", paid: price, forfeited: price, sellerNet: price } };
+  await answer(state.job);
+  await advance(1);
+  expect(text()).toContain("View the receipt");
+  // The next regular list has the same payment but omits its payout split.
+  const { operatorPayment, ...preview } = state.job;
+  state.job = preview;
+  state.delay = state.activityDelay = 0;
+  // The stale list and activity replies arrive last.
+  await advance(3_200);
+  await advance(5);
+  check();
+  expect(text()).toContain("View the receipt");
+  expect(shown.data?.buying[0]?.operatorPayment).toEqual(operatorPayment);
+  expect(whole.asked).toBe(0);
+  expect(approval).toHaveBeenCalledTimes(1);
+  await openRow();
+  await openRow();
+  expect(place.style.minHeight).toBeFalsy();
+});
+
+it("uses the open card's one detail read after a missing payment body becomes available at 13 s", async () => {
+  Object.assign(dom.document, { hasFocus: () => true });
+  const delivered = deliveredJob();
+  const { state, answer, whole } = await show(delivered);
+  let finish!: (job: JobView) => void;
+  state.approve = () => new Promise(resolve => { finish = resolve; });
+  const pay = dom.document.querySelectorAll("button").find(b => b.textContent.startsWith("Approve and pay"))!;
+  await act(async () => { pay.dispatchEvent(new MiniEvent("click")); });
+  const paid: JobView = { ...delivered, status: "paid", statusText: "Paid to the provider.", updatedAt: Date.now(),
+    canApprove: false, canRefund: false, receiptUrl: "https://agenc.ag/receipt/paid" };
+  state.job = paid;
+  await answer(paid);
+  await act(async () => finish(paid));
+  expect(row()).toContain("Paid");
+  expect(dom.document.body.textContent).toContain("View the receipt");
+  await run(13_000);
+  expect.soft(whole.asked).toBe(0);
+  // Only jobs.get has the split. No other job event, list change or click follows.
+  state.look = async () => {
+    const price = paid.price;
+    state.job = { ...paid, operatorPayment: { address: "provider", paid: price, forfeited: price, sellerNet: price } };
+  };
+  await run(8_000);
+  expect(dom.document.body.textContent).toContain("Total paid to seller");
+  await run(21_000);
+  expect(whole.asked).toBe(1);
+});
+
+it("follows a verified hire and its refund under cover while both the queue and the lists still offer the hire", async () => {
+  const pending: JobView = { ...waiting(), status: "needs_approval", statusText: "Review this hire." };
+  const { state, shown, answer, reads } = await show(pending);
+  expect(shown.data?.approvals.map(item => item.id)).toEqual(["hire"]);
+  state.delay = 30_000;
+  await advance(60_000);
+  Object.assign(dom.document, { hidden: true });
+  const hired = { ...waiting(), publicationVerified: true, updatedAt: Date.now() };
+  await answer(hired);
+  expect(row()).toContain("Waiting for the provider");
+  expect(shown.data?.approvals).toHaveLength(0);
+  await answer({ ...hired, status: "refunded", statusText: "The price came back.", canRefund: false });
+  expect(row()).toContain("The price came back.");
+  expect(reads.buying).toBe(2);
+  await advance(30_000);
+  expect(row()).toContain("The price came back.");
+  expect(shown.data?.approvals).toHaveLength(0);
 });
 
 it("shows a paid answer under cover and never lets an outstanding delivered list undo it", async () => {

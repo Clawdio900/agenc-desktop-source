@@ -1,6 +1,7 @@
 import { appImageBridge } from "./connect/appImageBridge.js";
 import { hermesOwnFrom } from "../market/hostLogin/ownKeys.js";
 import { sellerShellEnv, withDshEnvironment } from "../market/hostLogin/shellEnv.js";
+import { waitForAppSignature } from "../macAppSignature.js";
 import { resolvePrivateCoreRuntime } from "../privateCoreRuntime.js";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
@@ -53,7 +54,8 @@ function appBridge(): BridgeCommand {
 const inAppImage = (): boolean => app.isPackaged && process.platform === "linux" && Boolean(process.env.APPIMAGE);
 
 /** The bridge an agent's own app or another client starts, also while Desktop is closed. */
-function externalMarketBridge(): BridgeCommand {
+async function externalMarketBridge(): Promise<BridgeCommand> {
+  if (waitForAppSignature) await waitForAppSignature();
   if (inAppImage()) {
     const core = resolvePrivateCoreRuntime();
     if (!core) throw new Error("Install the bundled Market runtime before pairing.");
@@ -98,12 +100,14 @@ const placeEnv = (): NodeJS.ProcessEnv => ({ ...sellerShellEnv.snapshot().env, .
  * your agent" needs no wall and has to know the version.
  */
 export async function detectAgent(id: HarnessId): Promise<HarnessDetection> {
+  if (waitForAppSignature) await waitForAppSignature();
   const env = withoutAiKeys(spawnPathEnv());
   return await wallStarts() ? detectHarness(id, env, (file, args) => askVersion(id, file, args, env)) : detectHarness(id, env);
 }
 
 /** The same for "Connect your agent". */
 export async function detectConnect(id: ConnectAgentId): Promise<ConnectAgentDetection> {
+  if (waitForAppSignature) await waitForAppSignature();
   const env = withoutAiKeys(spawnPathEnv());
   return await wallStarts() ? detectConnectAgent(id, env, (file, args) => askVersion(id, file, args, env, 15_000)) : detectConnectAgent(id, env);
 }
@@ -317,7 +321,8 @@ export function createMarketConnections(parts: {
       if (!reply.ok) throw new Error(reply.error.message);
     },
     attachPaired: ticket => parts.marketHost.attachPaired(ticket),
-    pair: input => pairConfig(parts.marketHost,input, externalMarketBridge(),app.getPath("userData"),mark),
+    pair: async input => pairConfig(parts.marketHost, input, await externalMarketBridge(), app.getPath("userData"), mark),
+    waitForRuntime: waitForAppSignature,
     userDataPath: app.getPath("userData"),
     detect: detectConnect,
     bridge: externalMarketBridge,

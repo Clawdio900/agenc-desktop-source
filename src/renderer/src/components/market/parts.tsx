@@ -1,3 +1,4 @@
+import { focusOnLoss, useFocusBack } from "./marketFocus.js";
 import { shownWords } from "../../../../shared/strangersWords.js";
 import { paidAloneWords, TermsSummary, whenWords } from "./JobTerms.js";
 import { InquiryTermsRows } from "./InquiryTerms.js";
@@ -12,7 +13,7 @@ import { SolDetails } from "./DollarsFirst.js";
 import { askedChecks } from "./askedChecks.js";
 import { HirePayout, operatorPart } from "./HirePayout.js";
 import { FundingFigures, SellerDetails } from "./SellerQuote.js";
-import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { ApprovalView, Money, ServiceView } from "../../../../vendor/agenc-wallet/types.js";
 import { exactAmount, formatDuration, formatUsd } from "../../../../vendor/agenc-wallet/format.js";
 import { approvalFromMain, approvalPayerName, jobRoomSize, receiptAmount, STILL_SAVING, usdcUnits, type MarketOfferAsk } from "../../../../shared/market.js";
@@ -27,6 +28,8 @@ import { isWebAddress, webAddressesIn } from "./webAddress.js";
 import { offerUnpriced } from "./offerUnpriced.js";
 import { briefReviewNote, IF_NEEDED_LABEL, POST_LIMIT_WORDS, requiredFileSettlementNote, unpricedNote } from "./chatCardWords.js";
 import { CREATOR_RENT_LABEL, CREATOR_STAKE_LABEL, DEPOSIT_LABEL, FIRST_RECORD_LABEL, RENT_LABEL } from "./approvalSplit.js";
+
+export { focusOnLoss, useFocusBack };
 
 /**
  * A choice list in Market. With the timeline switch on it is the app's own dropdown (product decision, 2026-11-18: the
@@ -143,7 +146,8 @@ export function useAction(onDone: () => void): {
  * plainly than the wallet did (the marketplace updating), the wallet's own
  * words, which name program revisions, wait behind Details.
  */
-export function ActionError({ error, detail = null, code = null, className = "market-error" }: {
+export function ActionError({ error, detail = null, code = null, className = "market-error", announced = false }: {
+  readonly announced?: boolean;
   readonly error: string | null;
   readonly detail?: string | null;
   /** A change still being saved (`STILL_SAVING`) offers to restart Market, which ends the wait. */
@@ -153,7 +157,7 @@ export function ActionError({ error, detail = null, code = null, className = "ma
   if (error === null) return null;
   return (
     <>
-      <p className={className} role="alert">{error}</p>
+      <p className={className} role={announced ? undefined : "alert"}>{error}</p>
       {code === STILL_SAVING && <RestartMarket />}
       {detail !== null && (
         <details className="market-details">
@@ -172,6 +176,7 @@ export function ActionError({ error, detail = null, code = null, className = "ma
  */
 export function RestartMarket() {
   const [state, setState] = useState<{ readonly busy: boolean; readonly said: string | null }>({ busy: false, said: null });
+  const keep = useFocusBack(state.busy);
   const restart = async (): Promise<void> => {
     setState({ busy: true, said: null });
     try {
@@ -183,21 +188,48 @@ export function RestartMarket() {
   };
   return (
     <div className="market-actions">
-      <button type="button" className="market-button" disabled={state.busy} onClick={() => void restart()}>
+      <button type="button" className="market-button" disabled={state.busy} onClick={event => { keep(event); void restart(); }}>
         {state.busy ? "Restarting Market" : "Restart Market"}
       </button>
-      {state.said !== null && <span className="market-muted" role="status">{state.said}</span>}
+      <span className={state.said ? "market-muted" : "market-sr"} role="status">{state.said}</span>
     </div>
   );
 }
 
+/** Mount empty, including when a kept message is already waiting. */
+export function MarketStatus({ text, event }: { text?: string | null; event?: object | null }) {
+  const [line, setLine] = useState({ text: "", id: 0 });
+  useEffect(() => {
+    setLine(last => !text && !last.text ? last : { text: text ?? "", id: last.id + 1 });
+  }, [text, event]);
+  return <span className="market-sr" role="status">{line.text && <span key={line.id}>{line.text}</span>}</span>;
+}
+
+/** Keep the result in place while the card works. Its link is a separate control. */
+export function ChatOutcome({ text, children }: { text?: string; children: ReactNode }) {
+  return <p className={text ? "chat-market-done" : "market-sr"}>
+    <span role="status">{text}</span>{text && <> {children}</>}
+  </p>;
+}
+
+/** An old quote first read after its deadline needs no interruption. */
+export function ExpiredQuote({ expiresAt, now }: { expiresAt: number; now: number }) {
+  const [shownAt] = useState(() => Date.now());
+  return expiresAt <= now ? <p className="market-muted" role={expiresAt > shownAt ? "alert" : undefined}>
+    This quote expired. Decline it and ask for a new quote.</p> : null;
+}
+
 export function DollarInput({
   label,
+  invalid,
+  describedBy,
   value,
   onChange,
   disabled,
 }: {
   readonly label: string;
+  readonly invalid?: boolean;
+  readonly describedBy?: string;
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly disabled?: boolean;
@@ -206,11 +238,13 @@ export function DollarInput({
   return (
     <span className="market-dollar">
       <label className="market-sr" htmlFor={id}>
-        {label}
+        {label.endsWith(" in dollars") ? label : `${label}, in dollars`}
       </label>
       <span aria-hidden="true">$</span>
       <input
         id={id}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
         inputMode="decimal"
         autoComplete="off"
         spellCheck={false}
@@ -375,14 +409,31 @@ export function Costs({ rows, exact = false }: {
 }
 
 /** A panel that opens in place, under the thing that opened it. Escape closes it. */
-export function Sheet({ title, onClose, children }: {
+export function Sheet({ id, title, onClose, children }: {
+  readonly id?: string;
   readonly title?: string;
   readonly onClose?: () => void;
   readonly children: ReactNode;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = box.current;
+    const opener = document.activeElement;
+    if (!node || !id || opener?.getAttribute("aria-controls") !== id || !opener.matches("button")) return;
+    node.focus({ preventScroll: true });
+    return () => {
+      if (node.contains(document.activeElement) && document.contains(opener))
+        (opener as HTMLElement).focus({ preventScroll: true });
+    };
+  }, [id]);
   return (
     <div
+      ref={box}
+      id={id}
       className="market-sheet"
+      role={title === undefined ? undefined : "group"}
+      aria-label={title}
+      tabIndex={onClose === undefined ? undefined : -1}
       onKeyDown={(event) => {
         if (event.key === "Escape" && onClose !== undefined) {
           event.stopPropagation();
@@ -488,17 +539,19 @@ export function JobQuoteDetails({ approval, compact = false }: { approval: Appro
 }
 
 /** Asking for a price never invokes either decision handler. */
-export function LapsedPrice({ quote, onReady }: { quote: WorkCard; onReady?: () => void }) {
+export function LapsedPrice({ quote, onReady, announce }: { quote: WorkCard; announce?: boolean; onReady?: () => void }) {
   const { price } = quote;
+  const keep = useFocusBack(price === "asking");
   const missing = needsNewSubmission(quote);
   const reason = missing && price !== "ended" ? "Ask the agent to hand it in again." : quote.reason;
   return <div className="market-actions market-work-price">
-    <span className="market-muted" role="status">{price === "ended" ? reason : "This price has lapsed."}
+    <span className="market-muted" role={announce ? "alert" : "status"}>{price === "ended" ? reason : "This price has lapsed."}
       {price !== "ended" && price !== "asking" && reason && " " + reason}</span>
     <span className="market-price-buttons">
       {!missing && price !== "ended" && <button type="button" className="market-button market-button-primary"
         disabled={price === "asking"} onClick={async event => {
           if (!event.isTrusted) return;
+          keep(event);
           if (await newWorkPrice(quote.id)) onReady?.();
         }}>{price === "asking" ? "Getting a new price" : "Get a new price"}</button>}
       <button type="button" className="market-link" disabled={price === "asking"}
@@ -568,10 +621,12 @@ export function ApprovalCard({
   readonly onDecide: (approve: boolean) => Promise<void>;
   readonly compact?: boolean;
 }) {
-  const [busy, setBusy] = useState<"yes" | "no" | null>(null);
+  const [busy, setBusy] = useState<"yes" | "no" | "refresh" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
   const guard = useCardGuard();
+  const heading = useRef<HTMLParagraphElement>(null);
+  const keep = useFocusBack(busy === "refresh", heading);
   const decide = async (approve: boolean): Promise<void> => {
     // A click meant for the card that was here a moment ago is not this card's answer.
     if ((approve && approval.expiresAt <= Date.now()) || !guard.take()) return;
@@ -598,7 +653,7 @@ export function ApprovalCard({
   const record = service === null ? null : ratingLine(service);
   return (
     <article className={`market-approval${compact ? " compact" : ""}`} aria-label={asks}>
-      <p className="market-approval-ask">
+      <p ref={heading} tabIndex={-1} className="market-approval-ask">
         {service === null ? (
           <>{approval.agentId === "" ? `Review your ${postKind}` : <><strong>{approval.agentName}</strong> wants to post a {postKind}</>}</>
         ) : (
@@ -611,9 +666,10 @@ export function ApprovalCard({
       {record !== null && <p className="market-muted">{record}</p>}
       <ApprovalText prose className="market-request" text={approval.request} />
       <JobQuoteDetails approval={approval} compact={compact} />
-      {approval.expiresAt <= now && <p className="market-muted">This quote expired. Decline it and ask for a new quote.</p>}
-      {(!priced || error) && approval.terms && <button type="button" disabled={busy !== null} onClick={() => {
-        setBusy("yes");
+      <ExpiredQuote key={approval.expiresAt} expiresAt={approval.expiresAt} now={now} />
+      {(!priced || error) && approval.terms && <button type="button" disabled={busy !== null} onClick={(event) => {
+        keep(event);
+        setBusy("refresh");
         void marketCall("approvals.refresh", { approvalId: approval.id }).catch(failure =>
           setError(failure instanceof Error ? failure.message : "The quote could not be refreshed.")).finally(() => setBusy(null));
       }}>Refresh quote</button>}
@@ -622,8 +678,8 @@ export function ApprovalCard({
       <div className="market-actions">
         <button type="button" className="market-button market-button-primary market-purchase-decision"
           {...(busy === "yes" ? { children: "Approving…" } : priced ?? { children: "Cost unavailable" })}
-          disabled={busy !== null || !guard.settled || !priced || !approval.terms || approval.expiresAt <= now} onClick={() => void decide(true)} />
-        <button type="button" className="market-button" disabled={busy !== null || !guard.settled} onClick={() => void decide(false)}>
+          disabled={busy !== null || !guard.settled || !priced || !approval.terms || approval.expiresAt <= now} ref={focusOnLoss(heading)} onClick={() => void decide(true)} />
+        <button type="button" className="market-button" disabled={busy !== null || !guard.settled} ref={focusOnLoss(heading)} onClick={() => void decide(false)}>
           No thanks
         </button>
         <CardReadyNote guard={guard} />
@@ -687,6 +743,7 @@ export function OfferAskCard({ ask, onDecide, compact = false }: {
 }) {
   const [busy, setBusy] = useState<"yes" | "no" | null>(null);
   const [error, setError] = useState<{ readonly message: string; readonly code: string | null } | null>(null);
+  const heading = useRef<HTMLParagraphElement>(null);
   const words = OFFER_ASK_WORDS[ask.kind];
   const guard = useCardGuard();
   const decide = async (approve: boolean): Promise<void> => {
@@ -714,7 +771,7 @@ export function OfferAskCard({ ask, onDecide, compact = false }: {
   const unpriced = offerUnpriced(ask);
   return (
     <article className={`market-approval${compact ? " compact" : ""}`} aria-label={`${ask.agentName} ${words.title(ask.name)}`}>
-      <p className="market-approval-ask">
+      <p ref={heading} tabIndex={-1} className="market-approval-ask">
         <strong>{ask.agentName}</strong> {words.asks(ask.name)}
       </p>
       <ApprovalText prose className="market-request" text={ask.description} />
@@ -751,21 +808,25 @@ export function OfferAskCard({ ask, onDecide, compact = false }: {
         )}
       </dl>
       {funding?.approvalText != null && <p className="market-warn">{funding.approvalText}</p>}
-      {stale && <p className="market-muted">These figures are more than five minutes old. Saying yes reads them again first, and nothing is sent until you say yes to the new ones.</p>}
+      <p className={stale ? "market-muted" : "market-sr"} role="status">
+        {stale && "These figures are more than five minutes old. Saying yes reads them again first, and nothing is sent until you say yes to the new ones."}
+      </p>
       <p className="market-muted">
         {offerAskLine(ask, compact)}
         {ask.note !== null ? ` ${ask.note}` : ""}
       </p>
-      {ask.progress && ask.progress !== error?.message && <p role="status">{ask.progress}</p>}
+      <p className={ask.progress && ask.progress !== error?.message ? undefined : "market-sr"} role="status">
+        {ask.progress !== error?.message && ask.progress}
+      </p>
       {error !== null && <p className="market-error" role="alert">{error.message}</p>}
       {error?.code === STILL_SAVING && <RestartMarket />}
       {/* Market is still working on a yes already given: no button, and no Retry; the card ends with what the change comes to. */}
       {ask.underWay !== true && (
         <div className="market-actions">
-          <button type="button" className="market-button market-button-primary" disabled={busy !== null || !guard.settled || ask.preparingRoom || unpriced} onClick={() => void decide(true)}>
+          <button type="button" className="market-button market-button-primary" disabled={busy !== null || !guard.settled || ask.preparingRoom || unpriced} ref={focusOnLoss(heading)} onClick={() => void decide(true)}>
             {busy === "yes" ? "Saving…" : unpriced ? "Cost unavailable" : words.yes}
           </button>
-          <button type="button" className="market-button" disabled={(busy !== null && !ask.preparingRoom) || !guard.settled} onClick={() => void decide(false)}>
+          <button type="button" className="market-button" disabled={(busy !== null && !ask.preparingRoom) || !guard.settled} ref={focusOnLoss(heading)} onClick={() => void decide(false)}>
             {ask.preparingRoom ? "Cancel setup" : "No thanks"}
           </button>
           <CardReadyNote guard={guard} />

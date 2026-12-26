@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useFocusBack } from "./marketFocus.js";
 
 /** A file this screen read in parts and checked. */
 export interface ReadFile { readonly name: string; readonly bytes: Uint8Array }
@@ -7,6 +8,7 @@ export interface ReadFile { readonly name: string; readonly bytes: Uint8Array }
 export function SaveReadFile({ file }: { readonly file: ReadFile }) {
   const [saved, setSaved] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const keep = useFocusBack(saving);
   const save = (): void => {
     setSaving(true);
     void window.agenc.marketSaveReadFile(file.name, file.bytes).then((result) => {
@@ -15,7 +17,7 @@ export function SaveReadFile({ file }: { readonly file: ReadFile }) {
     }, () => setSaved("The file could not be saved there.")).finally(() => setSaving(false));
   };
   return <span>
-    <button type="button" className="market-link" disabled={saving} onClick={save}>Save verified {file.name}</button>
-    {saved !== null && <small className="market-muted" role="status"> {saved}</small>}
+    <button type="button" className="market-link" disabled={saving} onClick={event => { keep(event); save(); }}>Save verified {file.name}</button>
+    <small className={saved ? "market-muted" : "market-sr"} role="status">{saved && " " + saved}</small>
   </span>;
 }

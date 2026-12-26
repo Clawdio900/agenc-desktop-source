@@ -6,6 +6,7 @@
  * main process, which asks the wallet service as the wallet's owner.
  */
 
+import { untilSubmitted, submissionOwner, waitForAnswer } from "./marketSubmissions.js";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { MARKET_EARNING_SETTINGS_EVENT, type MarketHostState, type MarketNetwork, type MarketOfferAsk, type MarketOfferOutcome } from "../../shared/market.js";
 import { timelineEnabled } from "./timeline.js";
@@ -94,7 +95,16 @@ export function revisionGateText(error: { readonly code: string; readonly retrya
 export async function marketCall<M extends WalletMethod>(
   method: M,
   params: MethodParams<M>,
+  waitForConfirmation = false,
 ): Promise<MethodResult<M>> {
+  if (waitForConfirmation) return waitForAnswer(walletAnswer(method, params));
+  const owner = feed;
+  return untilSubmitted(method, params, () => walletAnswer(method, params), job => {
+    if (owner === feed) owner?.showJob(job);
+  });
+}
+
+async function walletAnswer<M extends WalletMethod>(method: M, params: MethodParams<M>): Promise<MethodResult<M>> {
   if (method === "work.decide") feed?.answerWork((params as MethodParams<"work.decide">).id);
   const answer = await window.agenc.marketCall(method, params);
   if (!answer.ok) {
@@ -431,7 +441,8 @@ function queueReader<T>(read: () => Promise<T>, apply: (answer: T) => void) {
 function withJobAnswer(rows: readonly JobView[], job: JobView): readonly JobView[] {
   const before = rows.find(row => row.id === job.id);
   if (!before) return [job, ...rows];
-  if (before.updatedAt > job.updatedAt) return rows;
+  // An accepted delivery cannot become payable through an earlier read, even across a clock correction.
+  if (before.updatedAt > job.updatedAt && !(job.status === "paid" && before.status === "delivered")) return rows;
   return rows.map(row => row.id === job.id ? job : row);
 }
 
@@ -444,6 +455,7 @@ function createMarketFeed() {
   let hostVersion = 0;
   let wallet: ReturnType<typeof startWallet> | undefined;
   const update = (patch: Partial<MarketSnapshot>) => {
+    if (patch.overview?.main?.address) submissionOwner(patch.overview.network + ":" + patch.overview.main.address);
     state = { ...state, ...patch };
     for (const listener of listeners) listener(state);
   };
@@ -453,6 +465,7 @@ function createMarketFeed() {
   function startWallet() {
     let active = true;
     let overviewRevision = 0;
+    let activityRevision = 0;
     let changes: Set<string> | null = null;
     const answeredDuringRead = new Map<string, JobView>();
     let failures = 0;
@@ -606,6 +619,13 @@ function createMarketFeed() {
       schedule();
     }
 
+    function showActivity(entry: ActivityView) {
+      activityRevision++;
+      const current = state.activity;
+      update({ activity: current.some(line => line.id === entry.id)
+        ? current.map(line => line.id === entry.id ? entry : line) : [entry, ...current].slice(0, 30) });
+    }
+
     async function readLists(roles: JobLists) {
       listReading = true;
       if (roles === "both") {
@@ -621,6 +641,14 @@ function createMarketFeed() {
         for (const job of answeredDuringRead.values()) {
           if (job.role === role) jobs = withJobAnswer(jobs, job);
         }
+        // A list preview omits the payout split. Keep it for this same payment instead of asking jobs.get again.
+        const payouts = new Map(state[role].filter(job => job.status === "paid" && job.operatorPayment).map(job => [job.id, job]));
+        if (payouts.size) jobs = jobs.map(job => {
+          const paid = payouts.get(job.id);
+          if (!paid || job.status !== "paid" || job.operatorPayment || job.task !== paid.task ||
+              job.receiptUrl !== paid.receiptUrl || (!job.receiptUrl && job.updatedAt !== paid.updatedAt)) return job;
+          return { ...job, operatorPayment: paid.operatorPayment, ...(!job.usdcPayout && paid.usdcPayout && { usdcPayout: paid.usdcPayout }) };
+        });
         update({ [role]: jobs });
       };
       const replies = await Promise.allSettled(roles === "both" ? [read("buying"), read("working")] : [read(roles)]);
@@ -699,8 +727,9 @@ function createMarketFeed() {
         }
       };
       const activity = async () => {
+        const revision = activityRevision;
         const answer = await marketCall("activity.list", { limit: 30 });
-        if (active) update({ activity: answer.activity });
+        if (active && revision === activityRevision) update({ activity: answer.activity });
       };
       const replies = await Promise.allSettled([figures(), lists, awake && activity()]);
       if (!active) return;
@@ -825,7 +854,7 @@ function createMarketFeed() {
     void refresh(true);
     return {
       reprice, dismiss, answerWork: (id: string) => answered.add(id),
-      showOverview, showJob, schedule, readCards, refresh: () => { void refresh(true); },
+      showOverview, showJob, showActivity, schedule, readCards, refresh: () => { void refresh(true); },
       stop() {
         active = false;
         clearTimeout(tick);
@@ -866,6 +895,7 @@ function createMarketFeed() {
       wallet.schedule();
     }
     if (host.panelJob) wallet.showJob(host.panelJob);
+    if (host.panelActivity) wallet.showActivity(host.panelActivity);
   };
   const offState = window.agenc.onMarketState(onHost);
   const readHost = async (request: Promise<MarketHostState>) => {
@@ -882,6 +912,7 @@ function createMarketFeed() {
     get state() { return state; },
     reprice: (id: string) => wallet?.reprice(id),
     dismiss: (id: string) => wallet?.dismiss(id),
+    showJob: (job: JobView) => wallet?.showJob(job),
     answerWork: (id: string) => wallet?.answerWork(id),
     readCards: () => wallet?.readCards(),
     refresh: () => wallet?.refresh(),
@@ -939,8 +970,12 @@ function useMarketSnapshot(enabled: boolean, panel: boolean) {
 }
 
 function useWalletCards(state: MarketSnapshot) {
-  return useMemo(() => approvalsWithServiceMoney(state.approvals, state.overview?.agents ?? []),
-    [state.approvals, state.overview]);
+  return useMemo(() => {
+    // The approval queue can be a read behind the verified hire, also in chat.
+    const pending = state.approvals.filter(approval => !state.buying.some(job => job.id === approval.jobId &&
+      (job.publicationVerified || job.status === "declined" || job.status === "paid" || job.status === "refunded")));
+    return approvalsWithServiceMoney(pending, state.overview?.agents ?? []);
+  }, [state.approvals, state.buying, state.overview]);
 }
 
 export function useMarketPanel(): MarketPanelState {

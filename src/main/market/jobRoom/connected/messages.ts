@@ -34,6 +34,7 @@ export interface Answer {
 /** What every proxy of a job's model is told about the job. */
 export interface ProxyLimits {
   readonly choice?: PaidModelChoice;
+  readonly requiresFile?: boolean;
   readonly deadline?: number;
   readonly now?: () => number;
   readonly current?: () => boolean;
@@ -284,7 +285,7 @@ export function messagesModel({ agent, choice, name, url, headers, counts }: Mes
   const before = calls;
   const turns = new Map<string, Sent>();
   /** The last question, for a room that asks it again, and for one that adds to it because it saw nothing of the answer. */
-  let latest: { readonly head: string; readonly last: readonly string[]; readonly sent: Sent; readonly answer: Answer; readonly cut?: Sent } | undefined;
+  let latest: { readonly head: string; readonly last: readonly string[]; readonly sent: Sent; readonly answer: Answer; readonly cut?: Sent; readonly fileAnswer?: string } | undefined;
 
   /** The least room of the next answer at any effort. */
   const least = (): number => answers > 0 ? LAST_ROOM : leastAnswer(at);
@@ -445,6 +446,7 @@ export function messagesModel({ agent, choice, name, url, headers, counts }: Mes
     live,
     /** Whether this job has an answer to go by. A refused one is none. */
     answered: (): boolean => calls > before && latest !== undefined && latest.answer.stop !== "refusal",
+    isFileAnswer: (text: string): boolean => latest?.fileAnswer === text,
     declined: (): boolean => latest?.answer.stop === "refusal",
     /** Whether there is any money to ask with. */
     funded: (): boolean => spent < budget,
@@ -501,7 +503,9 @@ export function messagesModel({ agent, choice, name, url, headers, counts }: Mes
           if (less) limits.log?.(`the agent's commands printed ${less.before} characters at once, and the model read ${less.after} of them: the job's money does not pay for more`);
           /** Whether the money pays for an answer after this one, and whether this is the last one. */
           const more = input <= longest, last = answers > 0 && !more;
-          const words = last ? LAST_ANSWER : answers === 0 ? "" : growth(input, kept) < stepRoom(choice) ? LAST_ROUND
+          // A long thought can use up the very step that carries the warning. For a file, warn while two steps may still fit.
+          const warnAt = limits.requiresFile ? laterAnswer(choice) : stepRoom(choice);
+          const words = last ? LAST_ANSWER : answers === 0 ? "" : growth(input, kept) < warnAt ? LAST_ROUND
             : nearlyOver(agent, choice, input, Infinity, lastCall, end - now()) ? NEARLY_OVER : "";
           if (words && words !== told) {
             // Behind the output of its commands. The room does not hear of it, and the conversation goes on from what was sent.
@@ -570,7 +574,10 @@ export function messagesModel({ agent, choice, name, url, headers, counts }: Mes
       // An answer cut off in its thinking: the room sees nothing of it, and the model goes on from what it thought.
       const thought = kept.filter(signed);
       const cut = content.length === 0 && thought.length > 0 && (stop === "max_tokens" || stop === "model_context_window_exceeded");
-      latest = { head, last, sent, answer: result, ...(cut && { cut: turned(thought) }) };
+      // Only a whole reply to our own closing instruction. A room cannot supply that instruction or substitute other text.
+      const whole = told && !said && stop === "end_turn" && !answer.blocks.some(b => b.type === "tool_use");
+      latest = { head, last, sent, answer: result, ...(cut && { cut: turned(thought) }),
+        ...(whole && { fileAnswer: content.map(b => b.text).join("") }) };
       return result;
     },
   };

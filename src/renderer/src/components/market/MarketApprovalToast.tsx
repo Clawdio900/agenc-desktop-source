@@ -4,7 +4,7 @@
  */
 
 import type { ApprovalView, JobView, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
-import type { MarketOfferAsk } from "../../../../shared/market.js";
+import { setupCardId, type MarketOfferAsk } from "../../../../shared/market.js";
 import { ApprovalCard, OfferAskCard } from "./parts.js";
 import "./waiting.css";
 import { chatNoticeWords, chatOfCard } from "./chatCardWords.js";
@@ -64,6 +64,7 @@ export function MarketApprovalToast({
   if (!first && !firstAsk && !work && !setup) return null;
   // A card another chat asked for: a short notice that opens that chat at the card.
   const noticeId = first?.id ?? firstAsk?.id ?? work?.id ?? (setup !== undefined ? workerSetupChatId(setup.agentId) : undefined);
+  const alertKey = setup ? "setup:" + (setupCardId(setup) || setup.agentId) : (first ? "buy:" : work ? "work:" : "offer:") + noticeId;
   const noticeChat = noticeId === undefined ? undefined : chatOf(noticeId, firstAsk);
   if (noticeChat !== undefined && noticeId !== undefined && onOpenChat !== undefined) {
     const others = workerSetup.length + workAsks.length + approvals.length + (onDecideOffer !== undefined ? offerAsks.length : 0) - 1;
@@ -73,7 +74,8 @@ export function MarketApprovalToast({
       : work === undefined ? "asks to be set up to take work"
       : `asks to ${work.action === "claim" ? "take" : work.action === "submit" ? "send the result of" : "give back"} ${work.job.title}`;
     return (
-      <aside className="market-toast market-toast-notice-only" aria-label="A chat is waiting for your OK">
+      <aside className="market-toast market-toast-notice-only" aria-label="Market">
+        <p key={alertKey} className="market-sr" role="alert">A chat is waiting for your OK</p>
         <div className="market-toast-notice">
           <p>{chatNoticeWords({ agentName, what, chatTitle: chatTitle?.(noticeChat) })}</p>
           <button type="button" className="market-button market-button-primary" onClick={() => onOpenChat(noticeChat, noticeId)}>Open the chat</button>
@@ -83,8 +85,13 @@ export function MarketApprovalToast({
     );
   }
   const waiting = workerSetup.length + workAsks.length + approvals.length + (onDecideOffer !== undefined ? offerAsks.length : 0);
+  const waits = first ? first.service ? "A hire is waiting for your OK" : first.contestCosts
+    ? "A contest is waiting for your OK" : "A request is waiting for your OK"
+    : work ? "A job request is waiting for your OK" : setup ? "Worker setup is waiting for your OK" : "A service is waiting for your OK";
   return (
-    <aside className="market-toast" aria-label={first !== undefined ? "A hire is waiting for your OK" : work ? "A job request is waiting for your OK" : "A service is waiting for your OK"}>
+    <aside className="market-toast" aria-label="Market">
+      {/* The card comes up over whatever the person is doing. The key says the next card too. */}
+      <p key={alertKey} className="market-sr" role="alert">{waits}</p>
       {/* One card per hire: the next one never inherits the answer still being given to this one. */}
       {first !== undefined ? (
         <ApprovalCard key={first.id} compact approval={first} onDecide={async (approve) => { await onDecide(first.id, approve); }} />

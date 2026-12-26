@@ -12,7 +12,7 @@ import { MAX_LISTING_DELIVERY_SECS } from "../vendor/agenc-wallet/protocol.js";
 
 import { creditAmount } from "./usdcCredits.js";
 import { exactAmount, formatUsd, USDC_MINT } from "../vendor/agenc-wallet/format.js";
-import type { AgentView, ApprovalView, EarnFundingQuote, JobView, Money, WalletOverview } from "../vendor/agenc-wallet/types.js";
+import type { ActivityView, AgentView, ApprovalView, EarnFundingQuote, JobView, Money, WalletOverview } from "../vendor/agenc-wallet/types.js";
 
 /** "mainnet" is real money. "sandbox" is practice money that never leaves this computer. */
 export type MarketNetwork = "mainnet" | "sandbox";
@@ -122,6 +122,7 @@ export interface MarketHostState {
   readonly panelRevision?: number;
   /** A successful owner decision, sent with this push only. */
   readonly panelJob?: JobView;
+  readonly panelActivity?: ActivityView;
   readonly network: MarketNetwork;
   /** One plain sentence for "error" and "unavailable". */
   readonly message: string | null;

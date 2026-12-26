@@ -20,7 +20,7 @@ const NEARLY_OVER = "this job has little time or money left";
 /** 6 KB of source code. */
 const OUTPUT = "const total = items.reduce((sum, item) => sum + item.price, 0);\n".repeat(94);
 
-interface Proxy { finished(): boolean; problem(): string | null; costUsd(): number }
+interface Proxy { finished(): boolean; problem(): string | null; costUsd(): number; isFileAnswer(text: string): boolean }
 interface Limits { readonly cents: number; readonly effort?: "most"; readonly deadline?: number; readonly now?: () => number; readonly log?: (line: string) => void }
 type Case = readonly [name: string, stand: (script: Script) => StandIn, run: (send: typeof fetch, limits: Limits, ran: () => string) => { proxy: Proxy; job: Promise<Pick<RoomRun, "answer" | "seen">> }];
 const agent = (id: ModelRoomAgent, model: string, key: string, stand: (script: Script) => StandIn): Case => [id, stand, (send, { cents, effort, ...limits }, ran) => {
@@ -72,6 +72,8 @@ async function review([, stand, start]: Case, limits: Limits, each = () => {}) {
   expect(proxy.problem()).toBeNull();
   expect(answer).toBe("The review of what I read.");
   expect(proxy.finished()).toBe(true);
+  expect(proxy.isFileAnswer(answer!)).toBe(true);
+  expect(proxy.isFileAnswer(answer + " extra")).toBe(false);
   // What it costs is what the provider bills, and within the job's money. The room hears nothing of the words.
   expect(proxy.costUsd()).toBeCloseTo(provider.billed(), 9);
   expect(proxy.costUsd()).toBeLessThanOrEqual(limits.cents / 100);

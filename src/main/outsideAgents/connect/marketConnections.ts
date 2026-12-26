@@ -69,7 +69,8 @@ export interface MarketConnectionsDeps {
   readonly userDataPath: string;
   readonly detect: (agent: ConnectAgentId) => Promise<ConnectAgentDetection>;
   /** The bridge as Desktop would start it (its Node, the script, non-secret env). */
-  readonly bridge: () => BridgeCommand;
+  readonly bridge: () => BridgeCommand | Promise<BridgeCommand>;
+  readonly waitForRuntime?: () => Promise<void>;
   /** Written on each connection this build makes, or null where the bridge never changed (bridgeRuntime.ts). */
   readonly bridgeMark?: string | null;
   /** Whether an entry of an earlier AgenC Desktop still starts the bridge until it is renewed. */
@@ -233,6 +234,7 @@ export class MarketConnections {
     const spec = CONNECT_AGENTS[agent];
     let why = "its program or its pairing is not there";
     try {
+      if (this.#deps.waitForRuntime) await this.#deps.waitForRuntime();
       const entry = this.#stored.agents[agent];
       if (!this.#deps.bridgeMark || entry === undefined || entry.bridge === this.#deps.bridgeMark) return true;
       const there = this.#holdsEntry(agent, entry);
@@ -240,7 +242,9 @@ export class MarketConnections {
       if (!there && entry.bridge !== RENEWING) return true;
       const detection = await this.#detect(agent, true);
       if (detection.path !== null && existsSync(this.#entryFile(entry))) {
-        const bridge = this.#deps.bridge();
+        const bridge = await this.#deps.bridge();
+        if (this.#stored.agents[agent]?.installation !== entry.installation || !existsSync(this.#entryFile(entry))) return false;
+        if (there && !this.#holdsEntry(agent, entry)) return true;
         // Another version's copy with the same files is the same copy: the entry is right as it is.
         if (this.#holdsEntry(agent, entry, bridge.command)) { this.#setBridge(agent, this.#deps.bridgeMark); this.#notRenewed.delete(agent); return true; }
         const own = externalBridgeCommand(bridge, agent, this.#deps.userDataPath);
@@ -387,6 +391,7 @@ export class MarketConnections {
         } finally { if (!saved) await this.#deps.revokePaired(pair.id,pair.network); }
       }
       if (!this.isConnected(agent)) {
+        const base = externalBridgeCommand(await this.#deps.bridge(), agent, this.#deps.userDataPath);
         const installation = randomUUID();
         const key = generateKeyPairSync("ed25519");
         const publicKey = key.publicKey.export({ format: "der", type: "spki" }).toString("base64");
@@ -394,7 +399,6 @@ export class MarketConnections {
         ensurePrivateDir(directory);
         const credential = join(directory, installation + ".json");
         writePrivate(credential, JSON.stringify({ installation, key: key.privateKey.export({ type: "pkcs8", format: "pem" }) }));
-        const base = externalBridgeCommand(this.#deps.bridge(), agent, this.#deps.userDataPath);
         const bridge = { ...base, args: [...base.args, "--credential", credential] };
         const run = this.#deps.run ?? runCliCommand;
         const result = await run(connectCommand(agent, detection.path, bridge), cliCommandEnv(this.#deps.baseEnv()));

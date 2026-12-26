@@ -50,7 +50,7 @@ async function view() {
   return { root, box, button, type, field, leave: () => act(async () => root.render(null)) };
 }
 
-async function jobs(options: { refusal?: string; covered?: boolean; partial?: boolean; delay?: Promise<void>; shortened?: boolean; initiallyUnavailable?: boolean } = {}) {
+async function jobs(options: { refusal?: string; covered?: boolean; partial?: boolean; delay?: Promise<void>; shortened?: boolean; initiallyUnavailable?: boolean; row?: Partial<JobView>; rest?: Promise<void>; deciding?: Promise<void>; sent?: boolean } = {}) {
   const { MarketJobs } = await import("../src/renderer/src/components/market/MarketJobs.js");
   const job = { ...deliveredJob(), canAskChanges: true, result: { ...deliveredJob().result!, hash, files: [file], text: caption } };
   const costs = { id: "offer", claim: "claim", claimGeneration: "4", submissionCount: 2, reviewEndsAt: job.autoApproveAt,
@@ -61,13 +61,15 @@ async function jobs(options: { refusal?: string; covered?: boolean; partial?: bo
   let terms = 0, pages = 0, details = 0;
   dom.window.agenc = { timeline: true, windowVisible: () => visible,
     marketCall: async (method: string, params: { termsOnly?: boolean }) => {
-      if (method === "jobs.get") { details++; return { ok: true, result: { job } }; }
+      if (method === "jobs.get") { details++; await options.rest; return { ok: true, result: { job } }; }
       if (method === "jobs.reviewRecord") {
         if (params.termsOnly) { terms++; await options.delay; }
         else pages++;
-        return { ok: true, result: { quote: { ...costs }, termsAvailable: true, entries: [], historyAvailable: !options.partial } };
+        return { ok: true, result: { quote: { ...costs }, termsAvailable: true, entries: [], historyAvailable: !options.partial,
+          ...(calls.length && options.sent && { publication: { action: "approve", confirmed: false, signature: "tx1", hashes: [] } }) } };
       }
       calls.push(params);
+      if (options.deciding) await options.deciding;
       if (options.refusal && calls.length === 1) return { ok: false, error: { code: options.refusal, message: "Review again." } };
       return { ok: true, result: {} };
     },
@@ -76,7 +78,7 @@ async function jobs(options: { refusal?: string; covered?: boolean; partial?: bo
     const panel = await view();
     const draw = (changes: Partial<JobView> = {}, funds = "10000000") => act(async () => panel.root.render(createElement(MarketJobs, {
       data: { overview: { network: "sandbox", main: { address: "buyer", balanceKnown: true, balance: { lamports: funds, usdCents: 0 } }, agents: [] }, working: [],
-        buying: [{ ...job, previewTruncated: !!options.shortened, ...changes }] } as never,
+        buying: [{ ...job, previewTruncated: !!options.shortened, ...options.row, ...changes }] } as never,
       role: "buying", onRole() {}, focusJobId: null, onFocused() {}, onFindSomeone() {}, refresh() {},
     })));
     await draw(options.initiallyUnavailable ? { canApprove: false } : {});
@@ -112,6 +114,21 @@ it.each(["partial history", "shortened row"])("keeps an unchanged delivery payab
   await f.draw({ updatedAt: f.job.updatedAt + 2, price: { ...f.job.price, lamports: "7000000" } });
   expect(f.pay()?.hasAttribute("disabled")).toBe(true);
   expect(f.calls).toEqual([]);
+});
+
+it("does not call the rest of a long delivery a change", async () => {
+  const rest = Promise.withResolvers<void>();
+  const f = await jobs({ shortened: true, rest: rest.promise, row: { result: { ...deliveredJob().result!, hash, files: [], text: "The beginning…" } } });
+  expect(f.box.textContent).toContain("The beginning…");
+  expect(f.box.textContent).not.toContain(caption);
+  await act(async () => rest.resolve());
+  await vi.waitFor(() => expect(f.box.textContent).toContain(caption));
+  expect(f.box.textContent).not.toContain("Check the new terms before confirming");
+  expect(f.pay()?.hasAttribute("disabled")).toBe(false);
+  // Costs that change afterwards are still named.
+  f.costs.fee = { lamports: "8000000", usdCents: 80 };
+  await f.draw({ updatedAt: f.job.updatedAt + 1 });
+  expect(f.box.textContent).toContain("Costs changed. Check the new terms before confirming.");
 });
 
 it("recovers an early note after a timestamp-only list refresh, then forgets it on Never mind", async () => {
@@ -539,6 +556,39 @@ it("reads costs again after a refused payment without resending the approval", a
   expect(f.calls[1]).toMatchObject({ quoteId: "new terms" });
 });
 
+it.each(["change", "reject"] as const)("closes the %s form at confirmation while the receipt is still on its way", async action => {
+  let finish!: () => void;
+  const f = await jobs({ deciding: new Promise(resolve => { finish = resolve; }) });
+  await click(f.button(action === "change" ? "Ask for changes" : "Turn it down"));
+  await f.type("The heading is missing.");
+  await click(f.button(action === "change" ? "Send" : "Yes, turn it down"));
+  expect(f.calls).toHaveLength(1);
+  expect(f.box.textContent).toMatch(/Turning it down…|Sending…/);
+  const reads = f.counts();
+  await f.draw({ status: action === "change" ? "changes_requested" : "in_review", statusText: "Decision confirmed.",
+    canAskChanges: false, canRefund: false, canApprove: false, updatedAt: f.job.updatedAt + 1 });
+  expect(f.box.textContent).not.toMatch(/Turning it down…|Sending…|Approve and pay/);
+  expect(f.field()).toBeNull();
+  expect(f.counts()).toEqual(reads);
+  await act(async () => finish());
+  expect(f.calls).toHaveLength(1);
+});
+
+it("checks a lost payment reply and never offers another press over its outstanding signature", async () => {
+  const f = await jobs({ refusal: "NETWORK", sent: true });
+  await click(f.pay());
+  await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+  await tick(21_000);
+  expect(f.counts()[0]).toBeGreaterThan(1);
+  expect(f.box.textContent).toContain("Waiting for the network to confirm");
+  expect(f.pay()).toBeUndefined();
+  expect(f.box.textContent).not.toContain("Paid to the provider");
+  await f.draw({ status: "paid", statusText: "Paid to the provider.", canApprove: false, canAskChanges: false,
+    canRefund: false, updatedAt: f.job.updatedAt + 1 });
+  expect(f.box.textContent).toContain("Paid to the provider");
+  expect(f.calls).toHaveLength(1);
+});
+
 it("says only that it pays until the job is paid, whatever the wallet says about the delivery meanwhile", async () => {
   const f = await jobs();
   await click(f.pay());
@@ -732,4 +782,16 @@ it("shows the main payer for a chat request and recovers when a legacy review om
   await f.draw({}, "12000000");
   expect(f.box.textContent).not.toContain("Review again.");
   expect(first.calls).toHaveLength(1);
+});
+
+it("keeps the keyboard on the job title when payment fails or its terms change", async () => {
+  const f = await jobs({ refusal: "PRICE_CHANGED" });
+  f.pay().focus();
+  await click(f.pay());
+  await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+  await tick(100);
+  expect(document.activeElement === document.querySelector(".market-job-row")).toBe(true);
+  await f.draw({ price: { ...f.job.price, lamports: "7000000" } });
+  expect(document.activeElement === document.querySelector(".market-job-row")).toBe(true);
+  expect(f.calls).toHaveLength(1);
 });

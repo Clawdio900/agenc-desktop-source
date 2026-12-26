@@ -86,7 +86,8 @@ function fakeWallet() {
     if (method === "approvals.outcome") return ok({ approval: q, job, status: funded.has(id) ? "approved" : "pending" });
     if (method !== "approvals.decide" || params.approve !== true) throw Error(method);
     decisions.push(id);
-    committed.push(disk.books.get(scope)?.posts?.pending?.id === id);
+    const receipt = disk.books.get(scope)?.posts?.pending;
+    committed.push(receipt?.id === id || !!receipt?.more?.some(row => row.id === id));
     const failure = await wallet.beforeAnswer(id);
     if (failure === "NOT_ENOUGH_MONEY") return error(failure);
     funded.add(id);
@@ -1256,4 +1257,171 @@ describe("requests that are posted", () => {
     expect(f.list().querySelectorAll("strong").map(title => title.textContent)).toEqual(["B"]);
     expect(f.decisions).toHaveLength(1);
   });
+});
+
+it("links a bad reward to its hint, names the review unit and keeps a result across the form reset", async () => {
+  const f = await setup();
+  await f.fill("First", "-1", false);
+  const input = f.box.querySelector(".market-dollar")!.querySelector("input")!;
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(f.box.querySelector('[id="' + input.getAttribute("aria-describedby") + '"]')!.textContent).toContain("positive reward");
+  expect(f.box.querySelector('[id="market-review-window"]')!.getAttribute("aria-label")).toContain("days");
+  const line = f.box.querySelector('.market-sr[role="status"]')!;
+  await enter(input, "1");
+  await tick();
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  await click(f.button("Add to list"));
+  expect(f.box.contains(line)).toBe(true);
+  expect(line.textContent).toContain("Request added.");
+  await click(f.button("Remove"));
+  expect(line.textContent).toContain("Request removed");
+});
+
+it("leaves a replacement price on the list heading and never presses it again", async () => {
+  const f = await setup();
+  await f.add("First", "1.00", false);
+  f.wallet.change = q => { q.total!.usdCents! += 1; };
+  const pay = f.button("Post all");
+  pay.focus();
+  await click(pay);
+  expect(f.decisions).toEqual([]);
+  expect(f.dom.document.activeElement === f.list().querySelector("h3")).toBe(true);
+  expect(f.button("Post all") !== pay).toBe(true);
+});
+
+it("never takes focus from the search while Add to list finishes", async () => {
+  const f = await setup();
+  await f.fill("Build a map");
+  const first = f.brief();
+  const search = f.field("Search what is on offer");
+  await act(async () => {
+    f.button("Add to list").dispatchEvent(new MiniEvent("click"));
+    search.focus();
+  });
+  await tick();
+  expect(f.brief() !== first).toBe(true);
+  expect(f.list().textContent).toContain("Build a map");
+  expect(f.dom.document.activeElement === search).toBe(true);
+});
+
+it("saves all IDs before sending two at once and checks each lost answer separately", async () => {
+  const f = await setup();
+  await f.add("First");
+  await f.add("Second");
+  await f.add("Third");
+  f.wallet.change = q => { Object.assign(q, { parallelPosts: 2 }); };
+  const hold = Promise.withResolvers<void>();
+  f.wallet.beforeAnswer = async () => { await hold.promise; return "unknown"; };
+  await click(f.button("Post all 3"));
+  expect.soft(f.decisions).toEqual(["purchase-4", "purchase-5"]);
+  expect.soft(f.committed).toEqual([true, true]);
+  // Both are on their way. Nothing is in doubt before an answer is missing.
+  expect.soft(f.list().textContent!.split("Posting").length - 1).toBeGreaterThanOrEqual(3);
+  expect.soft(f.list().textContent).not.toContain("not confirmed");
+  await act(async () => hold.resolve());
+  expect.soft(f.list().textContent).toContain("Posting not confirmed.");
+  const pending = () => disk.books.get(scope)?.posts?.pending;
+  expect.soft(pending()?.more?.[0]?.id).toBe("purchase-5");
+  await click(f.button("Check result"));
+  expect.soft(pending()?.id).toBe("purchase-5");
+  await click(f.button("Check result"));
+  expect(pending()).toBeUndefined();
+  expect(f.decisions).toHaveLength(2);
+});
+
+it("keeps every parallel post out of the editable rows of 0.1.45 before the first call", async () => {
+  const f = await setup();
+  for (const name of ["First", "Second", "Third", "Later"]) await f.add(name);
+  f.wallet.change = q => { Object.assign(q, { parallelPosts: 3 }); };
+  let first: ReturnType<typeof disk.books.get>;
+  f.wallet.beforeAnswer = async () => {
+    first ??= structuredClone(disk.books.get(scope));
+    return "unknown";
+  };
+  await click(f.button("Post all 4"));
+  expect(f.decisions).toEqual(["purchase-5", "purchase-6", "purchase-7"]);
+  expect(first?.posts?.pending?.id).toBe("purchase-5");
+  expect(first?.posts?.rows.map(row => row.fields.request)).toEqual(["First", "Later"]);
+  expect(first?.checks).toMatchObject([
+    { id: "purchase-6", jobId: "job-purchase-6", slot: "post", draft: { fields: { request: "Second" } } },
+    { id: "purchase-7", jobId: "job-purchase-7", slot: "post", draft: { fields: { request: "Third" } } },
+  ]);
+  const { readPosts } = await import("../src/renderer/src/components/market/postList.js");
+  expect((await readPosts(scope)).rows.map(row => row.fields.request)).toEqual(["First", "Second", "Third", "Later"]);
+  for (let i = 0; i < 3; i++) await click(f.button("Check result"));
+  expect(disk.books.get(scope)?.checks ?? []).toHaveLength(0);
+  expect(f.decisions).toHaveLength(3);
+});
+
+it("releases the posting lock after two minutes and matches late answers by purchase and job", async () => {
+  const f = await setup();
+  await f.add("First");
+  await f.add("Second");
+  const other = await f.view();
+  f.wallet.change = q => { Object.assign(q, { parallelPosts: 2 }); };
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  let listeners = 0;
+  Object.assign(f.dom.window.agenc, { onMarketEvent() { listeners++; return () => { listeners--; }; } });
+  f.wallet.beforeAnswer = async id => { await (id === "purchase-3" ? first : second).promise; return undefined; };
+  await click(f.button("Post all 2"));
+  const lockFree = () => navigator.locks.request("market.post:" + scope, { ifAvailable: true }, lock => !!lock);
+  const pending = () => disk.books.get(scope)?.posts?.pending;
+  await act(async () => vi.advanceTimersByTimeAsync(119_999));
+  expect(await lockFree()).toBe(false);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(await lockFree()).toBe(true);
+  expect(listeners).toBe(0);
+  expect(f.button("Check result")).toBeDefined();
+  expect(pending()?.more?.[0]?.id).toBe("purchase-4");
+  await other.leave();
+  await other.render();
+  await click(other.button("Check result"));
+  expect(other.list().textContent).toMatch(/not confirmed/i);
+  await act(async () => second.resolve());
+  expect(pending()?.id).toBe("purchase-3");
+  expect(pending()?.more).toBeUndefined();
+  expect(disk.books.get(scope)?.posts?.rows.find(r => r.last.id === "purchase-4")?.posted).toBe(true);
+  await act(async () => first.resolve());
+  expect(pending()).toBeUndefined();
+  expect(f.decisions).toEqual(["purchase-3", "purchase-4"]);
+  expect(f.box.textContent).not.toContain("Check result");
+});
+
+it("limits waits for the first posting record and Check result without repeating either post", async () => {
+  const f = await setup();
+  await f.add("First");
+  await f.add("Second");
+  f.wallet.change = q => { Object.assign(q, { firstRecordRent: sol(1n) }); };
+  const hang = Promise.withResolvers<void>();
+  f.wallet.beforeAnswer = async () => { await hang.promise; return "different"; };
+  await click(f.button("Post all 2"));
+  await act(async () => vi.advanceTimersByTimeAsync(120_000));
+  const lockFree = () => navigator.locks.request("market.post:" + scope, { ifAvailable: true }, lock => !!lock);
+  expect(await lockFree()).toBe(true);
+  expect(f.decisions).toEqual(["purchase-3"]);
+  f.call.mockImplementationOnce(() => new Promise(() => {}));
+  await click(f.button("Check result"));
+  await act(async () => vi.advanceTimersByTimeAsync(120_000));
+  expect(await lockFree()).toBe(true);
+  await act(async () => hang.resolve());
+  expect(disk.books.get(scope)?.posts?.pending?.id).toBe("purchase-3");
+  expect(f.decisions).toEqual(["purchase-3"]);
+});
+
+it("accepts a matching late Check result after releasing the list", async () => {
+  const f = await setup();
+  await f.add("First");
+  f.wallet.beforeAnswer = async () => "unknown";
+  await click(f.button("Post all 1"));
+  const hold = Promise.withResolvers<void>();
+  const call = f.call.getMockImplementation()!;
+  f.call.mockImplementationOnce(async (method, params) => { await hold.promise; return call(method, params); });
+  await click(f.button("Check result"));
+  await act(async () => vi.advanceTimersByTimeAsync(120_000));
+  expect(disk.books.get(scope)?.posts?.pending?.id).toBe("purchase-2");
+  expect(await navigator.locks.request("market.post:" + scope, { ifAvailable: true }, lock => !!lock)).toBe(true);
+  await act(async () => hold.resolve());
+  expect(disk.books.get(scope)?.posts?.pending).toBeUndefined();
+  expect(f.box.textContent).not.toContain("Check result");
+  expect(f.decisions).toEqual(["purchase-2"]);
 });

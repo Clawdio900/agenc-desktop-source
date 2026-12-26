@@ -9,7 +9,8 @@ import type { BrowserPane } from "./browserPane.js";
 import type { DesktopControl } from "./desktopControl.js";
 
 const native = vi.hoisted(() => ({ send: vi.fn(), handlers: new Map<string, (...args: any[]) => any>(), window: null as any, shell: "/bin/zsh",
-  env: null as NodeJS.ProcessEnv | null }));
+  env: null as NodeJS.ProcessEnv | null, wait: undefined as (() => Promise<void>) | undefined }));
+vi.mock("./macAppSignature.js", () => ({ get waitForAppSignature() { return native.wait; } }));
 vi.mock("electron", () => ({ BrowserWindow: {
   fromId: () => native.window,
   fromWebContents: (sender: unknown) => sender === native.window.webContents ? native.window : null,
@@ -46,12 +47,28 @@ function marker(command: string, status = 0): string {
 beforeEach(() => {
   native.shell = "/bin/zsh";
   native.env = null;
+  native.wait = undefined;
   native.window = { id: 1, isDestroyed: () => false, webContents: { mainFrame: {}, send: native.send } };
   native.handlers.clear();
 });
 afterEach(() => { vi.useRealTimers(); });
 
 describe("owned native terminals", () => {
+  it("waits for the app signature before starting a terminal tab and checks the window again", async () => {
+    const f = fixture();
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    native.wait = () => pending;
+    registerTerminalIpc(f.host);
+    const event = { sender: native.window.webContents, senderFrame: native.window.webContents.mainFrame };
+    const tab = native.handlers.get("agenc:terminalStart")!(event, { id: "tab", cols: 80, rows: 24 });
+    expect(f.spawn).not.toHaveBeenCalled();
+    native.window.webContents.mainFrame = {};
+    finish();
+    await expect(tab).rejects.toThrow("Untrusted terminal sender.");
+    expect(f.spawn).not.toHaveBeenCalled();
+  });
+
   it("keeps Run PTY keyboard input out of actual MCP read and run results", async () => {
     const f = fixture();
     const run = f.host.runUserBlock(owner, "read -p 'Token: ' reply", "bash");

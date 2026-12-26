@@ -7,7 +7,8 @@ import type { JsonObject } from "../src/vendor/agenc-sdk/index.js";
 
 // Quitting right after launch: the app is still bringing up its daemon when
 // the teardown runs. No Electron process, real daemon or filesystem write.
-const mocks = vi.hoisted(() => ({ connect: vi.fn(), home: "/fixture/agenc-quit-during-start" }));
+const mocks = vi.hoisted(() => ({ connect: vi.fn(), wait: undefined as (() => Promise<void>) | undefined, home: "/fixture/agenc-quit-during-start" }));
+vi.mock("../src/main/macAppSignature.js", () => ({ get waitForAppSignature() { return mocks.wait; } }));
 vi.mock("electron", () => ({ app: { getVersion: () => "test" }, shell: {} }));
 vi.mock("../src/main/keystore.js", () => ({ decryptProviderKeys: () => ({}), listProviderKeys: () => [] }));
 vi.mock("../src/main/providerEnvOverrides.js", async (importOriginal) => ({ ...await importOriginal<Record<string, unknown>>(), providerEnvOverrides: () => ({}) }));
@@ -47,6 +48,21 @@ afterEach(async () => {
 });
 
 describe("quitting while the daemon is starting", () => {
+  it("never tries Core when the app quits during signature verification", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    mocks.wait = () => pending;
+    try {
+      bridge = new DaemonBridge();
+      bridge.setPush(() => {});
+      const starting = bridge.start();
+      const stopping = bridge.stop();
+      finish();
+      await Promise.all([starting, stopping]);
+      expect(mocks.connect).not.toHaveBeenCalled();
+    } finally { mocks.wait = undefined; }
+  });
+
   it("shuts down the daemon this app was starting, once it is up", async () => {
     let finishStart: ((client: unknown) => void) | undefined;
     mocks.connect.mockImplementation(async ({ autostart }: { autostart: boolean }) => {

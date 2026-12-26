@@ -1,7 +1,7 @@
 /**
  * Market read before it is opened (warmStart.ts): the panel then opens on
  * what was read, never on "opening market", and reads it again in place.
- * Without the warm-up, or offline, it opens as it always did.
+ * The tabs are available even if the wallet hasn't answered yet.
  */
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -158,12 +158,33 @@ const WARM = String.raw`
 
 const COLD = String.raw`
   window.__RESULT = (async () => {
-    window.slow = 400;
+    await mock.marketSetNetwork("mainnet");
+    window.__mockMarketStatus("starting");
     mount(React.createElement(MarketPane));
     await settle(40);
     out.opened = shown();
-    await settle(2500);
+    document.getElementById("market-tab-hire").click();
+    await settle(200);
+    const search = document.querySelector(".market-search input");
+    search.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, "Haiku");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    search.setSelectionRange(1, 3);
+    await settle(400);
+    const position = () => {
+      const { x, y, width, height } = search.getBoundingClientRect();
+      return [x, y, width, height];
+    };
+    out.before = position();
+    const hire = () => document.querySelector(".market-service-side button");
+    out.publicOnly = calls.length > 0 && calls.every(m => m === "market.find") && hire()?.disabled;
+    window.__mockMarketStatus("ready");
+    await settle(800);
     out.later = shown();
+    out.after = position();
+    out.focused = document.activeElement === search && search.isConnected;
+    out.typed = [search.value, search.selectionStart, search.selectionEnd];
+    out.canHire = hire()?.disabled === false;
     return out;
   })();
 `;
@@ -231,10 +252,15 @@ describe("Market read before it is opened", () => {
     expect(result.jobsTicker).toBe(false);
   }, 60_000);
 
-  it("without the warm-up opens as before: the wait line, then the panel", async () => {
+  it("opens Hire while the wallet starts and leaves the search field in place", async () => {
     const result = await runPage("cold", WALLET + COLD);
-    expect(result.opened).toMatchObject({ waiting: "opening market", nav: false });
+    expect(result.opened).toMatchObject({ waiting: "opening market", nav: true });
+    expect(result.publicOnly).toBe(true);
     expect(result.later).toMatchObject({ waiting: null, nav: true });
+    expect(result.after).toEqual(result.before);
+    expect(result.focused).toBe(true);
+    expect(result.typed).toEqual(["Haiku", 1, 3]);
+    expect(result.canHire).toBe(true);
   }, 60_000);
 
   it("opens Hire on the list of an earlier start when the marketplace is away", async () => {
@@ -251,7 +277,7 @@ describe("Market read before it is opened", () => {
     const result = await runPage("offline", WALLET + OFFLINE);
     expect(result.warmPanel).toBe(false);
     expect(result.warmHire).toBe(false);
-    expect(result.opened).toMatchObject({ waiting: "opening market", nav: false });
+    expect(result.opened).toMatchObject({ waiting: "opening market", nav: true });
     expect(String(result.later)).toContain("Market did not answer");
   }, 60_000);
 });
