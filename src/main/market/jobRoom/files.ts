@@ -94,7 +94,7 @@ export function wantedTextFile(request: string, required: readonly string[]): st
  * The host asked for just the contents. An attachment would hide a refusal from the worker's onlyDeclines check.
  * Veto even possible refusals in its three languages, questions, receipts and reports of failure.
  */
-function hasWork(answer: string): boolean {
+export function hasWork(answer: string): boolean {
   const original = answer.trim().replace(/[’‘]/g, "'");
   if (/\n---\nFiles with this delivery:/.test(original)) return false;
   // Judge the work apart from a note about saving it or running tests. Never change the bytes sent to the buyer.

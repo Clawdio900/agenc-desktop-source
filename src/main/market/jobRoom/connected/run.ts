@@ -4,6 +4,7 @@ import {
   emptyOutbox,
   EXPORT_COMMAND,
   EXPORT_SECS,
+  hasWork,
   leaveInOutbox,
   readExport,
   replacementText,
@@ -165,11 +166,13 @@ export async function runRoomAgent(
       const why = (proxy as { problem?: () => string | null }).problem?.() ?? null;
       return refuse(modelRequestFailure(why));
     }
-    if (result.failure || result.exitCode !== 0) return refuse("The agent stopped before returning its answer.");
-    if (result.truncated) return refuse("The agent's answer exceeded the room output limit.");
+    // The output limit can stop the room before it reports its exit code.
+    if (result.failure || (result.exitCode !== 0 && !(result.truncated && result.exitCode === null))) return refuse("The agent stopped before returning its answer.");
+    if (result.truncated && !wanted) return refuse("The agent's answer exceeded the room output limit.");
     await closeChannel();
     closeChannel = undefined;
-    const answer: unknown = session ? session.answer() : JSON.parse(result.output)?.answer;
+    const cutOff = "The closing answer was cut off. The draft is attached.";
+    const answer: unknown = session ? session.answer() : result.truncated ? cutOff : JSON.parse(result.output)?.answer;
     if (session) commands = session.commands();
     if (typeof answer !== "string" || (acp && !acp.matchesAnswer(answer)) || !answer.trim() || Buffer.byteLength(answer) > MAX_DELIVERY_FILE_BYTES)
       return refuse("The job ended without a usable answer.");
@@ -188,7 +191,13 @@ export async function runRoomAgent(
       );
       const parsed = out.failure || out.timedOut || stop.signal.aborted || out.truncated || out.exitCode !== 0 ? null : readExport(out.output);
       if (!parsed) return refuse("The room could not verify the promised files.");
-      const closing = wanted && proxy.isFileAnswer(answer);
+      if (result.truncated && wanted) {
+        const draft = parsed.files.find(file => file.name === wanted);
+        if (!draft || !hasWork(draft.bytes.toString()) || parsed.skipped.some(line => line.toLowerCase().startsWith(wanted.toLowerCase() + ": ")))
+          return refuse("The room could not verify the promised files.");
+        text = cutOff;
+      }
+      const closing = !result.truncated && wanted && proxy.isFileAnswer(answer);
       const saved = closing ? answerFile(wanted, answer, parsed, options.filesPrefix) : null;
       const exported = saved?.files ?? parsed.files;
       savedDelivery = saved?.delivery;
