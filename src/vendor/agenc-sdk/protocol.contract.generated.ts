@@ -2,7 +2,7 @@
  * Generated daemon protocol contract. Do not edit.
  *
  * Source: src/vendor/agenc-sdk/protocol.schema.json, a verbatim copy of core's
- * runtime/src/app-server/protocol/schema.json at commit 6c5af70728de70b614148b1c0ac4ac115a6ae76b.
+ * runtime/src/app-server/protocol/schema.json at commit b201159944116f069f02782a60ba4d12be77a80a.
  * The version comes from packaging/protocol-pin.json because the schema carries
  * no version value; see scripts/generate-protocol-contract.mjs.
  *

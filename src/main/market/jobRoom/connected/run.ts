@@ -6,6 +6,7 @@ import {
   EXPORT_SECS,
   leaveInOutbox,
   readExport,
+  replacementText,
   leftBehind,
   logLeftBehind,
   OUTBOX_RULE,
@@ -89,7 +90,7 @@ export async function runRoomAgent(
     room = await openJobRoom(host, assets, options.roomDir);
     if (options.outboxDir) await emptyOutbox(options.outboxDir);
     const limits = {
-      large, log: options.log,
+      large, wanted, log: options.log,
       requiresFile: !!wanted || !!options.outputAgreement && (!options.outputAgreement.allowTextOnly || options.outputAgreement.requiredFiles.length > 0),
       firstPrompt: request, deadline, recordUsage, meter: recordUsage.meter, current: options.roomAgent?.current, onLoginRefused: options.roomAgent?.onLoginRefused,
       ...(choice && { choice }), ...(isPlanModel(choice?.model.id) && { model: choice.model.id }),
@@ -175,6 +176,7 @@ export async function runRoomAgent(
     const costUsd = proxy.costUsd();
     // The export boots without the model device. Keep the deadline for the export too.
     let files: Awaited<ReturnType<typeof leaveInOutbox>> = [], behind: readonly string[] = [], savedDelivery: string | undefined;
+    let text = answer;
     if (options.outboxDir && options.filesPrefix) {
       const out = await runInRoom(
         room,
@@ -186,24 +188,25 @@ export async function runRoomAgent(
       );
       const parsed = out.failure || out.timedOut || stop.signal.aborted || out.truncated || out.exitCode !== 0 ? null : readExport(out.output);
       if (!parsed) return refuse("The room could not verify the promised files.");
-      const saved = wanted && proxy.isFileAnswer(answer) ? answerFile(wanted, answer, parsed, options.filesPrefix) : null;
-      if (saved) {
-        parsed.files.push(saved.file);
-        savedDelivery = saved.delivery;
-      }
+      const closing = wanted && proxy.isFileAnswer(answer);
+      const saved = closing ? answerFile(wanted, answer, parsed, options.filesPrefix) : null;
+      const exported = saved?.files ?? parsed.files;
+      savedDelivery = saved?.delivery;
+      // A line without a text below it is still the answer: a delivery never goes out empty.
+      if (closing && !saved) text = replacementText(wanted, answer)?.trim() || answer;
       // Every promised file has to be there. What else the agent left and no delivery carries is named to the buyer instead.
-      if (options.outputAgreement && outputRepairs({ files: parsed.files, skipped: [] }, options.outputAgreement).length)
+      if (options.outputAgreement && outputRepairs({ files: exported, skipped: [] }, options.outputAgreement).length)
         return refuse("The room could not verify the promised files.");
       behind = parsed.skipped;
       logLeftBehind(behind, options.log);
-      files = await leaveInOutbox(options.outboxDir, parsed.files);
+      files = await leaveInOutbox(options.outboxDir, exported);
     } else if (
       options.outputAgreement &&
       (!options.outputAgreement.allowTextOnly || options.outputAgreement.requiredFiles.length)
     ) {
       return refuse("This job needs file delivery.");
     }
-    const delivery = savedDelivery ?? withFiles(answer.trim() + leftBehind(behind), files, options.filesPrefix ?? "");
+    const delivery = savedDelivery ?? withFiles(text.trim() + leftBehind(behind), files, options.filesPrefix ?? "");
     if (stop.signal.aborted || Buffer.byteLength(delivery) > MAX_DELIVERY_FILE_BYTES)
       return refuse("The job could not deliver its answer.");
     return { ok: true, answer: delivery, costUsd, files: files.length, commands, pictures: 0 };

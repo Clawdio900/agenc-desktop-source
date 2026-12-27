@@ -128,18 +128,52 @@ it.each(["review.md", "notes.txt"])("warns before the last tool call at max effo
   expect(warned).toBeGreaterThan(0);
   expect(warned).toBeLessThan(7);
   expect(JSON.stringify(provider.paid[warned]!.asked.messages.at(-1))).toContain("/work/outbox");
+  expect(JSON.stringify(provider.paid[warned]!.asked.messages.at(-1))).toContain("save it again now");
+  expect(JSON.stringify(provider.paid.at(-1)!.asked.messages.at(-1))).toContain("Replace " + name);
   expect(provider.paid[warned + 1]!.asked.tool_choice).toBeUndefined();
   expect(provider.paid.at(-1)!.thinking).toBe(8);
 });
 
-it("keeps the early file and only saves a missing one from a complete answer to the room's closing instruction", async () => {
+it("hands over the corrected bytes and their hash only for the agent's exact closing line", async () => {
+  const draft = "The parser drops the first two lines of each order.\n";
+  const corrected = review.slice(review.indexOf("# Review"));
+  const marker = "Replace review.md\n";
+  const short = "# Fix\nLast line.";
+  for (const [answer, file, text] of [
+    [marker + corrected, corrected, corrected.trim() + "\n\nAgenC saved this answer as review.md."],
+    [marker + short, draft, short],
+    [marker, draft, marker.trim()],
+    ["Replace other.md\n" + corrected, draft, "Replace other.md\n" + corrected.trim()],
+    ["Summary\n" + marker + corrected, draft, "Summary\n" + marker + corrected.trim()],
+    [corrected, draft, corrected.trim()],
+  ] as const) {
+    const { outcome, saved, provider } = await claudeJob((n, asked) => n === 1
+      ? { thinks: [48_000], calls: [{ command: "cat notes" }] }
+      : asked.tool_choice ? { text: answer } : { status: 400 },
+      { cents: 171, request: orderText(marker + "Write review.md."), result: () => marker + corrected,
+        delivery: { requiredFiles: ["review.md"], exported: () => `FILE review.md ${draft.length}\n${Buffer.from(draft).toString("base64")}\nEND\n` } });
+    expect(provider.refusals).toEqual([]);
+    expect(provider.paid).toHaveLength(2);
+    expect(outcome).toMatchObject({ ok: true, files: 1, commands: 1 });
+    if (!outcome.ok) throw new Error(outcome.reason);
+    const sha256 = createHash("sha256").update(file).digest("hex");
+    expect.soft([...saved.keys()], answer).toEqual([sha256]);
+    expect.soft(saved.get(sha256)).toBe(file);
+    expect.soft(splitDelivery(outcome.answer)).toEqual({ text, files: [
+      { name: "review.md", type: "text/markdown", bytes: Buffer.byteLength(file), sha256 },
+    ] });
+  }
+});
+
+it("keeps a draft without a closing instruction and saves a missing file from a complete closing answer", async () => {
   const name = "review.md", early = "My first findings.\n";
   const results: string[][] = [];
-  for (const mode of ["missing", "early", "refused", "question", "two", "ordinary", "failed"]) {
-    let written = "";
+  for (const mode of ["missing", "early", "refused", "question", "two", "ordinary", "unprompted", "failed"]) {
+    let written = mode === "unprompted" ? early : "";
     const order = mode === "two" ? orderText("Write review.md and notes.txt.") :
       mode === "ordinary" ? orderText("Write review.md." + LAST_ANSWER) : request;
     const { provider, outcome, saved } = await claudeJob((n, asked) => mode === "ordinary" ? { text: review }
+      : mode === "unprompted" ? { text: "Replace review.md\n" + review }
       : n === 1 ? { thinks: [48_000], calls: [{ command: mode === "early" ? "echo 'My first findings.' > /work/outbox/review.md" : "ls" }] }
       : asked.tool_choice && mode !== "failed" ? { text: mode === "refused" ? "I'm sorry, but I can't complete this task." : mode === "question" ? "Which file should I review?" : review }
       : { status: 400 },
@@ -147,11 +181,11 @@ it("keeps the early file and only saves a missing one from a complete answer to 
         result: cmd => { if (cmd.includes("/work/outbox/")) written = early; return "ok"; },
         delivery: { requiredFiles: [], exported: () => written ? `FILE ${name} ${written.length}\n${Buffer.from(written).toString("base64")}\nEND\n` : "" } });
     expect(outcome.ok, mode).toBe(mode !== "failed");
-    if (mode !== "ordinary" && mode !== "failed") expect(provider.paid.at(-1)!.asked.tool_choice).toEqual({ type: "none" });
+    if (mode !== "ordinary" && mode !== "unprompted" && mode !== "failed") expect(provider.paid.at(-1)!.asked.tool_choice).toEqual({ type: "none" });
     if (outcome.ok && mode !== "missing") expect(outcome.answer).not.toContain("AgenC saved");
     results.push([...saved.values()]);
   }
-  expect(results).toEqual([[review], [early], [], [], [], [], []]);
+  expect(results).toEqual([[review], [early], [], [], [], [], [early], []]);
 });
 
 it("does a job with the model and effort the seller chose, over five tool turns, in one session of its whole time", async () => {
